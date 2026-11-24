@@ -1,0 +1,281 @@
+abilities:
+  - id: 1001
+    name: Quick Strike
+    genome_cost: 1
+    effect: { type: attack, power: 2 }
+  - id: 1002
+    name: Heavy Strike
+    genome_cost: 2
+    effect: { type: attack, power: 3 }
+  - id: 1003
+    name: Focus
+    genome_cost: 0
+    effect: { type: restore_genome, amount: 2 }
+  - id: 1004
+    name: Supply Surge
+    genome_cost: 0
+    effect: { type: generate_supply, amount: 3 }
+  - id: 1005
+    name: Field Recovery
+    genome_cost: 1
+    effect: { type: recover_hero }
+  - id: 1006
+    name: Piercing Strike
+    genome_cost: 2
+    effect: { type: attack, power: 4 }
+  - id: 1007
+    name: Meditation
+    genome_cost: 1
+    effect: { type: restore_genome, amount: 3 }
+  - id: 1008
+    name: Reserve Call
+    genome_cost: 0
+    effect: { type: generate_supply, amount: 2 }
+  - id: 1009
+    name: Second Wind
+    genome_cost: 1
+    effect: { type: recover_hero }
+  - id: 1010
+    name: Focused Blow
+    genome_cost: 1
+    effect: { type: attack, power: 1 }
+  - id: 1011
+    name: Deep Focus
+    genome_cost: 0
+    effect: { type: restore_genome, amount: 1 }
+  - id: 1012
+    name: Rally
+    genome_cost: 0
+    effect: { type: generate_supply, amount: 4 }
+  - id: 1041
+    name: Reinforce Blue
+    genome_cost: 1
+    effect: { type: summon_special, hero: 6, role: support }
+  - id: 1042
+    name: Reinforce Red
+    genome_cost: 1
+    effect: { type: summon_special, hero: 106, role: support }
+  - id: 1043
+    name: Tactical Reserve
+    genome_cost: 0
+    effect: { type: generate_supply, amount: 1 }
+
+items:
+  - id: 1015
+    name: Supply Cache
+    effect: { type: generate_supply, amount: 3 }
+  - id: 1016
+    name: Supply Crate
+    effect: { type: generate_supply, amount: 2 }
+  - id: 1017
+    name: Supply Ration
+    effect: { type: generate_supply, amount: 1 }
+  - id: 1018
+    name: Genome Tonic
+    effect: { type: restore_genome, amount: 2 }
+  - id: 1019
+    name: Genome Elixir
+    effect: { type: restore_genome, amount: 3 }
+  - id: 1020
+    name: Field Dressing
+    effect: { type: recover_hero }
+  - id: 1021
+    name: Reinforced Dressing
+    effect: { type: recover_hero }
+  - id: 1022
+    name: Scout's Map
+    effect: { type: draw_cards, amount: 2 }
+  - id: 1023
+    name: Signal Flare
+    effect: { type: draw_cards, amount: 1 }
+  - id: 1024
+    name: Supply Pack
+    effect: { type: generate_supply, amount: 2 }
+  - id: 1025
+    name: Focus Tonic
+    effect: { type: restore_genome, amount: 1 }
+  - id: 1026
+    name: Field Kit
+    effect: { type: recover_hero }
+  - id: 1027
+    name: Trail Rations
+    effect: { type: generate_supply, amount: 4 }
+
+equipment:
+  - id: 1028
+    name: Ironblade
+    attack_bonus: 2
+    defense_bonus: 0
+  - id: 1029
+    name: Ward Shield
+    attack_bonus: 0
+    defense_bonus: 2
+  - id: 1030
+    name: Balanced Arms
+    attack_bonus: 1
+    defense_bonus: 1
+  - id: 1031
+    name: Hunter's Edge
+    attack_bonus: 3
+    defense_bonus: 0
+  - id: 1032
+    name: Aegis Plate
+    attack_bonus: 0
+    defense_bonus: 3
+  - id: 1033
+    name: Guard's Blade
+    attack_bonus: 1
+    defense_bonus: 2
+  - id: 1034
+    name: Duelist's Kit
+    attack_bonus: 2
+    defense_bonus: 1
+  - id: 1035
+    name: Stone Buckler
+    attack_bonus: 0
+    defense_bonus: 1
+  - id: 1036
+    name: Longknife
+    attack_bonus: 1
+    defense_bonus: 0
+  - id: 1037
+    name: Bastion Mail
+    attack_bonus: 0
+    defense_bonus: 2
+  - id: 1038
+    name: War Harness
+    attack_bonus: 2
+    defense_bonus: 2
+  - id: 1039
+    name: Swift Spear
+    attack_bonus: 2
+    defense_bonus: 0
+  - id: 1040
+    name: Tower Guard
+    attack_bonus: 0
+    defense_bonus: 3
+
+heroes:
+  - id: 1
+    name: Arden
+    roles: [defender]
+    attack: 2
+    defense: 4
+    genome: 2
+    summon_cost: 0
+    upkeep_cost: 1
+    supply_production: 1
+    abilities: [shield]
+  - id: 101
+    name: Riven
+    roles: [defender]
+    attack: 2
+    defense: 4
+    genome: 2
+    summon_cost: 0
+    upkeep_cost: 1
+    supply_production: 1
+    abilities: [shield]
+
+  - id: 2
+    name: Brann
+    roles: [attacker, defender]
+    attack: 4
+    defense: 2
+    genome: 2
+    summon_cost: 2
+    upkeep_cost: 1
+    supply_production: 0
+    abilities: [hammer, shield]
+  - id: 3
+    name: Cerys
+    roles: [attacker]
+    attack: 3
+    defense: 2
+    genome: 3
+    summon_cost: 1
+    upkeep_cost: 1
+    supply_production: 0
+    abilities: [hammer, graze]
+  - id: 4
+    name: Dain
+    roles: [defender, attacker]
+    attack: 2
+    defense: 4
+    genome: 1
+    summon_cost: 2
+    upkeep_cost: 1
+    supply_production: 0
+    abilities: [counter]
+  - id: 5
+    name: Elowen
+    roles: [support]
+    attack: 1
+    defense: 2
+    genome: 3
+    summon_cost: 0
+    upkeep_cost: 0
+    supply_production: 2
+    abilities: [revive]
+  - id: 102
+    name: Sable
+    roles: [attacker, defender]
+    attack: 4
+    defense: 2
+    genome: 2
+    summon_cost: 2
+    upkeep_cost: 1
+    supply_production: 0
+    abilities: [hammer, shield]
+  - id: 103
+    name: Tamsin
+    roles: [attacker]
+    attack: 3
+    defense: 2
+    genome: 3
+    summon_cost: 1
+    upkeep_cost: 1
+    supply_production: 0
+    abilities: [hammer, graze]
+  - id: 104
+    name: Ulric
+    roles: [defender, attacker]
+    attack: 2
+    defense: 4
+    genome: 1
+    summon_cost: 2
+    upkeep_cost: 1
+    supply_production: 0
+    abilities: [counter]
+  - id: 105
+    name: Vey
+    roles: [support]
+    attack: 1
+    defense: 2
+    genome: 3
+    summon_cost: 0
+    upkeep_cost: 0
+    supply_production: 2
+    abilities: [revive]
+
+special_heroes:
+  - id: 6
+    name: Fenn
+    roles: [support]
+    attack: 2
+    defense: 2
+    genome: 2
+    summon_cost: 0
+    upkeep_cost: 0
+    supply_production: 1
+    abilities: [revive, graze]
+  - id: 106
+    name: Wren
+    roles: [support]
+    attack: 2
+    defense: 2
+    genome: 2
+    summon_cost: 0
+    upkeep_cost: 0
+    supply_production: 1
+    abilities: [revive, graze]

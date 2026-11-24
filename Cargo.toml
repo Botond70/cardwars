@@ -2,7 +2,12 @@
 name = "gemknight"
 version = "0.1.0"
 edition = "2024"
+default-run = "gemknight"
 
 [dependencies]
 dioxus = { version = "0.7", features = ["desktop"] }
 rand = "0.9"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"
+tokio = { version = "1", features = ["time"] }

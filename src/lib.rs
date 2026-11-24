@@ -1,5 +1,10 @@
 use rand::seq::SliceRandom;
 
+pub mod ability_text;
+pub mod game;
+pub mod hero_abilities;
+pub mod portraits;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Suit {
     Clubs,
