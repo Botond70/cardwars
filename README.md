@@ -22,7 +22,19 @@ cargo test
 
 `game::Game` models the rulebook's two-player turn and phase cycle, 5-15 hero decks, 40-card mixed decks, optional special-hero decks, commanders, frontline/support capacity, supply production and upkeep penalties, genome costs, temporary and persistent knockdowns, purging, equipment, and commander defeat. Card effects and hero definitions are data-driven.
 
-The engine exposes validated actions (`summon_hero`, `change_role`, `deploy_commander`, `attack`, `play_ability`, `play_item`, and `equip`) and a `GameEvent` history for replay or UI presentation. The default initial hand is empty because the rulebook does not specify a hand size; set `GameConfig::starting_hand_size` when that rule is decided.
+The engine exposes validated actions (`summon_hero`, `change_role`, `deploy_commander`, `attack`, `play_ability`, `play_item`, `equip`, `taunt`, `pass_response`, `withhold_supply`, `end_turn`) and a `GameEvent` history for replay or UI presentation.
+
+Rules beyond the compact rulebook:
+
+- A dice roll decides who starts. The opening hand is 3 cards from the shuffled hero deck and 4 from the mixed deck; the commander waits off the field. At the end of a turn the player draws a mixed card, or pays 3 supply to draw a hero instead.
+- The frontline has 5 numbered slots. A defender's taunt arrow (`taunt: left | right | both`) lets it pull an attack aimed at the neighbour on that side onto itself, once per round.
+- Declaring an attack opens a response window when the defender has an answer: a taunt, or a reaction card (`reaction: true` items, `block` abilities). The game waits (`Game::acting_player`) until they answer or pass.
+- Support-zone heroes can only be attacked by heroes or cards that reach the support zone, unless the enemy frontline is empty.
+- Changing role spends the hero for the turn; a hero that already acted can't change role.
+- Downed heroes produce nothing and their traits switch off. Revival comes only from support-zone heroes or items.
+- When supply can't cover upkeep, the player picks which frontline heroes go without; only those take the shortage penalty.
+- From a player's third turn, ending the main phase with an empty field deploys the commander.
+- Items cost nothing.
 
 ## YAML cards and decks
 
@@ -66,4 +78,4 @@ players:
 		card_ids: [1001, 1002, 1003]
 ```
 
-The rulebook does not define whether an empty mixed deck reshuffles, which phases each item may be played in, or whether supply shortage consumes any partial remaining supply. The current model stops drawing at an empty deck, permits items in the main phase, and leaves supply unchanged when a hero cannot be fully maintained.
+Cards can be limited to particular heroes with `heroes: [ids]`, and a deck lists a card id several times for several copies. Hero `traits` are passives the engine enforces; `passive` and card `text` hold the printed wording, and `type: manual` effects are left for the players to resolve. The rulebook does not define whether an empty mixed deck reshuffles; the current model stops drawing at an empty deck.

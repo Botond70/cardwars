@@ -18,6 +18,11 @@
     description: "|attr_card_name| |revives| |target:a downed {ally}| |duration:{instant}ly|."
     genome: 1
     type: "revive"
+- support_revive:
+    name: "Aquarion Revive"
+    description: "|attr_card_name| |revives| |target:a downed {ally}| |duration:{instant}ly|."
+    genome: 2
+    type: "revive"
 - graze:
     name: "Graze"
     description: "|attr_card_name| |dodges| an incoming |event:attack| |duration:as a {reaction}|."

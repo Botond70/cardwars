@@ -301,3 +301,49 @@ button { font: inherit; }
   .inspector-card { height: 70vh; max-width: 90vw; }
   .inspector-details { width: 100%; overflow: visible; }
 }
+
+/* --- Frontline slots and support lane ------------------------------------- */
+.field-zone { gap: 6px; }
+.lane { display: flex; flex-direction: column; gap: 4px; }
+.lane-label { display: flex; align-items: center; gap: 4px; color: #9aa79c; font: 500 7px var(--mono); letter-spacing: .8px; }
+.front-slots { display: grid; grid-template-columns: repeat(5, 118px); gap: 8px; padding: 3px; }
+.slot-cell { display: flex; align-items: flex-start; min-height: 72px; }
+.slot-cell > .commander-card { width: 118px; }
+.empty-slot { width: 118px; min-height: 72px; display: grid; place-items: center; border: 1px dashed rgba(211,182,117,.2); border-radius: 4px; background: rgba(12,25,18,.3); transition: border-color .15s, background .15s, box-shadow .15s; }
+.empty-slot.drop-target { border: 1px solid var(--green); background: rgba(127,209,138,.1); box-shadow: inset 0 0 14px rgba(127,209,138,.2); }
+.slot-number { color: #4f5e55; font: 500 14px var(--mono); }
+.support-lane { padding: 4px 3px 3px; border-top: 1px dashed rgba(211,182,117,.15); }
+.support-lane.drop-target { border: 1px solid var(--green); background: rgba(127,209,138,.08); }
+.support-heroes { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; min-height: 30px; }
+.support-heroes .field-empty { flex: 1; min-height: 30px; }
+.commander-note { margin-top: 5px; color: #829087; font: 500 6px var(--mono); letter-spacing: .8px; }
+
+/* --- Taunt arrows and hero markers ---------------------------------------- */
+.taunt-badge { padding: 0 3px; border-radius: 2px; background: #6c5fd6; color: #fff; font-size: 7px; letter-spacing: 0; }
+.taunt-badge.idle { background: rgba(108,95,214,.35); }
+.taunt-badge.used { background: #a3a19a; text-decoration: line-through; }
+.hero-flags { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; margin-top: 4px; }
+.hero-flag { padding: 1px 3px; border: 1px solid rgba(164,69,52,.35); background: rgba(164,69,52,.1); color: #8d3a2b; font: 500 5px var(--mono); letter-spacing: .5px; }
+.hero-card.under-attack { box-shadow: 0 0 0 2px var(--red), 0 0 18px 4px rgba(217,114,95,.6); animation: attack-pulse 1.2s ease-in-out infinite; }
+.hero-card.taunt-ready { cursor: pointer; box-shadow: 0 0 0 2px #6c5fd6, 0 0 18px 4px rgba(108,95,214,.6); }
+.taunt-call { margin-top: 4px; padding: 2px; background: #6c5fd6; color: #fff; font: 500 6px var(--mono); letter-spacing: .8px; text-align: center; }
+
+/* --- Center rail: response and upkeep choices ----------------------------- */
+.response-title { color: #f0c2b6; }
+.response-prompt, .upkeep-title { color: var(--brass); }
+.center-rail .response-button { border-color: rgba(108,95,214,.7); background: rgba(108,95,214,.2); color: #d4cffb; }
+.center-rail .response-button:hover { background: rgba(108,95,214,.4); }
+.center-rail .response-pass { border-color: rgba(217,114,95,.6); color: #f0c2b6; }
+.center-rail .upkeep-hero.withheld { border-color: rgba(217,114,95,.7); background: rgba(164,69,52,.3); color: #f0c2b6; }
+.dice-note { color: #e4d4a9; }
+
+/* --- Card text and hero details ------------------------------------------- */
+.hand-card { min-height: 150px; }
+.mixed-card-owners { max-width: 100%; overflow: hidden; color: #8f7440; font-size: 6px; text-overflow: ellipsis; white-space: nowrap; }
+.mixed-card-text { max-height: 46px; margin: 0; overflow: auto; color: #3c473b; font: italic 400 7px/1.3 'DM Sans', sans-serif; letter-spacing: 0; text-align: center; }
+.mixed-card-effect { font-size: 7px; }
+.dock-section-title { margin: 12px 0 6px; color: var(--muted); font: 500 7px var(--mono); letter-spacing: 1px; }
+.inspector-card-passive { margin: 1.4vh 0 0; color: #4b5649; font: italic 400 1.5vh/1.35 'DM Sans', sans-serif; }
+.inspector-passive { margin: 0 0 8px; color: #d6dccf; font-size: 14px; font-style: italic; line-height: 1.45; }
+.inspector-traits { margin: 0 0 22px; padding: 0; list-style: none; color: #a9d2a3; font-size: 13px; line-height: 1.6; }
+.inspector-trait-note { margin: 0 0 22px; color: #e0907f; font: 500 9px var(--mono); letter-spacing: .5px; }

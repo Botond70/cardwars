@@ -4,8 +4,9 @@ use dioxus::desktop::{Config, WindowBuilder, use_window};
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use gemknight::game::{
-    AbilityEffect, Action, CardId, Game, GameConfig, GameError, HeroDefinition, HeroId, HeroStatus,
-    ItemEffect, MixedCard, MixedCardKind, Phase, PlayerId, Role, ZONE_CAPACITY,
+    AbilityEffect, Action, AttackView, CardId, DrawSource, Game, GameConfig, GameError,
+    HERO_DRAW_COST, HeroDefinition, HeroFlags, HeroId, HeroStatus, HeroTrait, ItemEffect,
+    MixedCard, MixedCardKind, Phase, PlayerId, Role, TauntDirection, ZONE_CAPACITY,
 };
 use gemknight::hero_abilities::Trigger;
 use gemknight::portraits::portrait_uri;
@@ -58,11 +59,11 @@ enum Held {
         card: CardId,
         source: Option<HeroId>,
     },
-    /// A hero from the reserve, to be summoned onto the field.
-    Reserve(HeroId),
-    /// A reserve hero dropped on the field that can take several roles;
-    /// waiting for the player to pick one.
-    Placing(HeroId),
+    /// A hero from the hero hand, to be summoned onto the field.
+    HandHero(HeroId),
+    /// A hand hero dropped on the field that can take several roles;
+    /// waiting for the player to pick one. Keeps the chosen slot.
+    Placing { hero: HeroId, slot: Option<usize> },
     /// A hero on the field, about to attack an enemy.
     Hero(HeroId),
     /// A hero ability that needs a target (index into the hero's abilities).
@@ -76,6 +77,10 @@ enum Spot {
     Enemy(HeroId),
     /// The active player's field as a whole.
     Field,
+    /// An empty slot on the active player's frontline.
+    FrontSlot(usize),
+    /// The active player's support zone.
+    SupportZone,
 }
 
 /// What dropping a held thing on a spot does.
@@ -86,20 +91,25 @@ enum Step {
         card: CardId,
         source: HeroId,
     },
-    /// A reserve hero needs its role picked before it can be summoned.
-    ChooseRole(HeroId),
+    /// A hand hero needs its role picked before it can be summoned.
+    ChooseRole { hero: HeroId, slot: Option<usize> },
 }
 
 fn resolve(game: &Game, player: PlayerId, held: Held, spot: Spot) -> Option<Step> {
     let step = match (held, spot) {
-        (Held::Reserve(hero), Spot::Field) => match summon_roles(game, player, hero)[..] {
-            [] => Step::Do(Action::Summon {
-                hero,
-                role: Role::Attacker,
-            }),
-            [role] => Step::Do(Action::Summon { hero, role }),
-            _ => Step::ChooseRole(hero),
-        },
+        (Held::HandHero(hero), Spot::Field) => role_step(game, player, hero, None, &Game::ROLES),
+        (Held::HandHero(hero), Spot::FrontSlot(slot)) => role_step(
+            game,
+            player,
+            hero,
+            Some(slot),
+            &[Role::Attacker, Role::Defender],
+        ),
+        (Held::HandHero(hero), Spot::SupportZone) => Step::Do(Action::Summon {
+            hero,
+            role: Role::Support,
+            slot: None,
+        }),
         (Held::Hero(attacker), Spot::Enemy(target)) => {
             Step::Do(Action::Attack { attacker, target })
         }
@@ -121,7 +131,7 @@ fn resolve(game: &Game, player: PlayerId, held: Held, spot: Spot) -> Option<Step
             source,
             target: match spot {
                 Spot::Own(hero) | Spot::Enemy(hero) => Some(hero),
-                Spot::Field => None,
+                _ => None,
             },
         }),
         (Held::Card { card, source: None }, spot) => {
@@ -130,6 +140,11 @@ fn resolve(game: &Game, player: PlayerId, held: Held, spot: Spot) -> Option<Step
                 .into_iter()
                 .find(|c| c.id == card)?
                 .kind;
+            // Empty slots and zones count as the field for cards.
+            let spot = match spot {
+                Spot::FrontSlot(_) | Spot::SupportZone => Spot::Field,
+                other => other,
+            };
             match (kind, spot) {
                 (MixedCardKind::Equipment { .. }, Spot::Own(hero)) => {
                     Step::Do(Action::Equip { card, hero })
@@ -178,6 +193,30 @@ fn resolve(game: &Game, player: PlayerId, held: Held, spot: Spot) -> Option<Step
     Some(step)
 }
 
+/// Summon straight away if only one of the `allowed` roles works.
+fn role_step(
+    game: &Game,
+    player: PlayerId,
+    hero: HeroId,
+    slot: Option<usize>,
+    allowed: &[Role],
+) -> Step {
+    let roles: Vec<Role> = summon_roles(game, player, hero, slot)
+        .into_iter()
+        .filter(|role| allowed.contains(role))
+        .collect();
+    match roles[..] {
+        // Not summonable; the action fails validation and isn't offered.
+        [] => Step::Do(Action::Summon {
+            hero,
+            role: allowed[0],
+            slot,
+        }),
+        [role] => Step::Do(Action::Summon { hero, role, slot }),
+        _ => Step::ChooseRole { hero, slot },
+    }
+}
+
 fn step_is_valid(game: &Game, player: PlayerId, step: &Step) -> bool {
     match *step {
         Step::Do(action) => game.can_perform(player, action),
@@ -194,15 +233,15 @@ fn step_is_valid(game: &Game, player: PlayerId, step: &Step) -> bool {
                     },
                 )
             }),
-        Step::ChooseRole(_) => true,
+        Step::ChooseRole { .. } => true,
     }
 }
 
-/// Roles a reserve (or special reserve) hero can be summoned into right now.
-fn summon_roles(game: &Game, player: PlayerId, hero: HeroId) -> Vec<Role> {
+/// Roles a hand hero can be summoned into right now.
+fn summon_roles(game: &Game, player: PlayerId, hero: HeroId, slot: Option<usize>) -> Vec<Role> {
     Game::ROLES
         .into_iter()
-        .filter(|&role| game.can_perform(player, Action::Summon { hero, role }))
+        .filter(|&role| game.can_perform(player, Action::Summon { hero, role, slot }))
         .collect()
 }
 
@@ -211,7 +250,8 @@ fn valid_spots(game: &Game, player: PlayerId, held: Held) -> Vec<Spot> {
         .into_iter()
         .map(Spot::Own)
         .chain(field_ids(game, 1 - player).into_iter().map(Spot::Enemy))
-        .chain(std::iter::once(Spot::Field))
+        .chain([Spot::Field, Spot::SupportZone])
+        .chain((0..ZONE_CAPACITY).map(Spot::FrontSlot))
         .filter(|&spot| {
             resolve(game, player, held, spot).is_some_and(|step| step_is_valid(game, player, &step))
         })
@@ -244,12 +284,17 @@ struct Table {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum DockTab {
     Hand,
-    Reserve,
+    Heroes,
 }
 
 impl Table {
+    /// Performs an action for whoever has to act (the defender while an
+    /// attack waits for a response).
     fn act(mut self, action: Action) {
-        let player = self.game.peek().active_player();
+        let (player, turn_before) = {
+            let game = self.game.peek();
+            (game.acting_player(), game.turn())
+        };
         let result = self.game.write().perform(player, action);
         match result {
             Ok(()) => {
@@ -258,6 +303,7 @@ impl Table {
             }
             Err(err) => self.message.set(Some(error_text(&err))),
         }
+        self.close_dock_on_new_turn(turn_before);
     }
 
     fn advance(mut self) {
@@ -265,7 +311,11 @@ impl Table {
         let turn_before = self.game.peek().turn();
         let result = self.game.write().advance_phase();
         self.message.set(result.err().map(|err| error_text(&err)));
-        // Hot-seat: don't flash the next player's hand at the previous one.
+        self.close_dock_on_new_turn(turn_before);
+    }
+
+    /// Hot-seat: don't flash the next player's hand at the previous one.
+    fn close_dock_on_new_turn(mut self, turn_before: u32) {
         if self.game.peek().turn() != turn_before {
             self.dock.set(None);
         }
@@ -356,8 +406,8 @@ impl Table {
                 }));
                 self.message.set(None);
             }
-            Some(Step::ChooseRole(hero)) => {
-                self.held.set(Some(Held::Placing(hero)));
+            Some(Step::ChooseRole { hero, slot }) => {
+                self.held.set(Some(Held::Placing { hero, slot }));
                 self.message.set(None);
             }
             None => self.message.set(Some("That can't go there.".into())),
@@ -429,6 +479,7 @@ fn App() -> Element {
                 let unchanged = {
                     let current = table.game.peek();
                     (current.turn(), current.phase()) == scheduled_for
+                        && !current.has_available_action()
                 };
                 if unchanged {
                     table.advance();
@@ -451,27 +502,51 @@ fn App() -> Element {
         .unwrap_or_default();
     let hint = held_now.map(|h| held_hint(&snapshot, active_player, h));
     let placing = match held_now {
-        Some(Held::Placing(hero)) => Some((hero, summon_roles(&snapshot, active_player, hero))),
+        Some(Held::Placing { hero, slot }) => {
+            let allowed: &[Role] = if slot.is_some() {
+                &[Role::Attacker, Role::Defender]
+            } else {
+                &Game::ROLES
+            };
+            let roles = summon_roles(&snapshot, active_player, hero, slot)
+                .into_iter()
+                .filter(|role| allowed.contains(role))
+                .collect::<Vec<_>>();
+            Some((hero, slot, roles))
+        }
         _ => None,
     };
-    let active_view = player_view(&snapshot, active_player);
-    let opponent_view = player_view(&snapshot, opponent);
-    let winner = snapshot.winner();
-    let inspected = inspect().and_then(|(owner, hero)| {
-        let view = hero_view(&snapshot, owner, hero)?;
-        let commander = snapshot.commander_id(owner) == Some(hero);
-        Some((view, commander))
+    let ctx = ViewCtx::new(&snapshot);
+    let response = snapshot
+        .pending_attack()
+        .map(|attack| response_view(&snapshot, attack));
+    let upkeep = upkeep_panel(&snapshot, active_player);
+    let upkeep_blocked = upkeep.as_ref().is_some_and(|u| u.owed > u.supply);
+    let can_draw_hero = phase == Phase::End && snapshot.can_draw_hero(active_player);
+    let dice = snapshot.opening_roll();
+    let dice_note = (turn <= 2 && dice != [0, 0]).then(|| {
+        let first = if turn == 1 { active_player } else { opponent };
+        format!(
+            "🎲 P1 ROLLED {} · P2 ROLLED {} — PLAYER {} STARTS",
+            dice[0],
+            dice[1],
+            first + 1
+        )
     });
+    let active_view = player_view(&snapshot, active_player, &ctx);
+    let opponent_view = player_view(&snapshot, opponent, &ctx);
+    let winner = snapshot.winner();
+    let inspected = inspect().and_then(|(owner, hero)| hero_view(&snapshot, owner, hero, &ctx));
     drop(snapshot);
 
     let zoom_value = zoom();
-    let advance_label = if phase == Phase::End {
-        "END TURN"
-    } else {
-        "NEXT PHASE"
-    };
     let hand = active_view.hand.clone();
-    let reserve = active_view.reserve.clone();
+    let hero_hand = active_view.hero_hand.clone();
+    let specials = active_view.specials.clone();
+    let acting_label = match &response {
+        Some(response) => format!("PLAYER {} RESPONDS", response.defender + 1),
+        None => format!("PLAYER {}", active_player + 1),
+    };
 
     rsx! {
         document::Title { "Gemknight" }
@@ -513,12 +588,29 @@ fn App() -> Element {
                     span { class: "turn-marker-gem", "✦" }
                     span { "TURN {turn}" }
                     strong { "{phase_label}" }
-                    span { "PLAYER {active_player + 1}" }
-                    button {
-                        class: "advance-button",
-                        disabled: game_over,
-                        onclick: move |_| table.advance(),
-                        "{advance_label} ›"
+                    span { "{acting_label}" }
+                    if phase == Phase::End {
+                        button {
+                            class: "advance-button",
+                            disabled: game_over,
+                            onclick: move |_| table.act(Action::EndTurn { draw: DrawSource::Mixed }),
+                            "END TURN · DRAW CARD ›"
+                        }
+                        if can_draw_hero {
+                            button {
+                                class: "advance-button",
+                                title: "Draw from the hero deck instead",
+                                onclick: move |_| table.act(Action::EndTurn { draw: DrawSource::Hero }),
+                                "END TURN · DRAW HERO ({HERO_DRAW_COST} SUP) ›"
+                            }
+                        }
+                    } else {
+                        button {
+                            class: "advance-button",
+                            disabled: game_over || response.is_some() || upkeep_blocked,
+                            onclick: move |_| table.advance(),
+                            if upkeep.is_some() { "PAY UPKEEP ›" } else { "NEXT PHASE ›" }
+                        }
                     }
                     if let Some(winner) = winner {
                         span { class: "winner-note", "PLAYER {winner + 1} WINS" }
@@ -636,13 +728,44 @@ fn App() -> Element {
                     targets: targets.clone(),
                 }
                 div { class: "center-rail",
-                    if let Some(hint) = hint.clone() {
+                    if let Some(response) = response.clone() {
+                        span { class: "response-title",
+                            "⚔ {response.attacker} → {response.target} · {response.strength} VS {response.defense} DEF"
+                            if response.unblockable { " · UNBLOCKABLE" }
+                            if response.taunted { " · TAUNTED" }
+                        }
+                        span { class: "response-prompt", "PLAYER {response.defender + 1}, RESPOND:" }
+                        for (action, label) in response.options.clone() {
+                            button {
+                                class: "chip-button response-button",
+                                onclick: move |_| table.act(action),
+                                "{label}"
+                            }
+                        }
+                        button {
+                            class: "chip-button response-pass",
+                            onclick: move |_| table.act(Action::PassResponse),
+                            "LET IT HIT"
+                        }
+                    } else if let Some(upkeep) = upkeep.clone() {
+                        span { class: "upkeep-title",
+                            "SUPPLY SHORT · OWED {upkeep.owed} / HAVE {upkeep.supply} — PICK WHO GOES WITHOUT:"
+                        }
+                        for (hero, name, cost, withheld) in upkeep.heroes.clone() {
+                            button {
+                                class: if withheld { "chip-button upkeep-hero withheld" } else { "chip-button upkeep-hero" },
+                                title: if withheld { "Goes without supply this turn (shortage penalty)" } else { "Paid this turn" },
+                                onclick: move |_| table.act(Action::WithholdSupply { hero }),
+                                if withheld { "✕ {name} (WITHHELD)" } else { "{name} · {cost} SUP" }
+                            }
+                        }
+                    } else if let Some(hint) = hint.clone() {
                         span { class: "action-hint", "{hint}" }
-                        if let Some((hero, roles)) = placing {
+                        if let Some((hero, slot, roles)) = placing.clone() {
                             for role in roles {
                                 button {
                                     class: "chip-button role-button {role_class(role)}",
-                                    onclick: move |_| table.act(Action::Summon { hero, role }),
+                                    onclick: move |_| table.act(Action::Summon { hero, role, slot }),
                                     "{role_label(role)}"
                                 }
                             }
@@ -652,8 +775,12 @@ fn App() -> Element {
                     if let Some(text) = message() {
                         span { class: "rail-error", "{text}" }
                     }
-                    if hint.is_none() && message().is_none() {
-                        div { class: "rail-line" }
+                    if response.is_none() && upkeep.is_none() && hint.is_none() && message().is_none() {
+                        if let Some(note) = dice_note.clone() {
+                            span { class: "dice-note", "{note}" }
+                        } else {
+                            div { class: "rail-line" }
+                        }
                     }
                 }
                 FieldRow {
@@ -665,9 +792,9 @@ fn App() -> Element {
                     targets,
                 }
             }
-            Dock { hand, reserve, open: dock(), held: held_now }
-            if let Some((hero, commander)) = inspected {
-                HeroInspector { hero, commander }
+            Dock { hand, hero_hand, specials, open: dock(), held: held_now }
+            if let Some(hero) = inspected {
+                HeroInspector { hero }
             }
         }
     }
@@ -678,10 +805,7 @@ fn load_game() -> Game {
     let mut game = Game::from_yaml_files(
         format!("{root}/data/cards.yaml"),
         format!("{root}/data/decks.yaml"),
-        GameConfig {
-            starting_hand_size: 5,
-            ..GameConfig::default()
-        },
+        GameConfig::default(),
     )
     .expect("bundled card catalog and decks should be valid");
     game.load_hero_abilities(format!("{root}/data/abilities.yaml"))
@@ -692,6 +816,31 @@ fn load_game() -> Game {
 // ---------------------------------------------------------------------------
 // View models
 // ---------------------------------------------------------------------------
+
+/// Table-wide facts every hero view needs, computed once per render.
+struct ViewCtx {
+    pending: Option<AttackView>,
+    /// Defenders that may taunt the pending attack.
+    taunters: Vec<HeroId>,
+}
+
+impl ViewCtx {
+    fn new(game: &Game) -> Self {
+        let pending = game.pending_attack();
+        let taunters = if pending.is_some() {
+            game.response_options()
+                .into_iter()
+                .filter_map(|action| match action {
+                    Action::Taunt { hero } => Some(hero),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self { pending, taunters }
+    }
+}
 
 #[derive(Clone, PartialEq)]
 struct AbilityView {
@@ -764,6 +913,7 @@ fn ability_views(game: &Game, player: PlayerId, definition: &HeroDefinition) -> 
 #[derive(Clone, PartialEq)]
 struct HeroView {
     owner: PlayerId,
+    commander: bool,
     definition: HeroDefinition,
     portrait: String,
     role: Option<Role>,
@@ -776,10 +926,15 @@ struct HeroView {
     /// Roles this hero can legally switch to right now.
     role_options: Vec<Role>,
     abilities: Vec<AbilityView>,
+    flags: HeroFlags,
+    /// The pending attack is aimed at this hero.
+    under_attack: bool,
+    /// This defender may taunt the pending attack.
+    taunt_ready: bool,
 }
 
 #[derive(Clone, PartialEq)]
-struct ReserveView {
+struct HandHeroView {
     definition: HeroDefinition,
     portrait: String,
     special: bool,
@@ -790,7 +945,10 @@ struct ReserveView {
 #[derive(Clone, PartialEq)]
 struct CardView {
     card: MixedCard,
+    /// What the engine does with the card.
     effect: String,
+    /// Heroes the card is limited to, if any.
+    owners: Option<String>,
     playable: bool,
     /// Set when the card needs no choices and can be played straight away.
     instant: Option<Action>,
@@ -798,30 +956,131 @@ struct CardView {
 
 #[derive(Clone, PartialEq)]
 struct PlayerView {
+    /// The commander while it waits off the field.
     commander: Option<HeroView>,
     commander_deployable: bool,
-    /// Non-commander heroes, grouped attacker → defender → support.
-    field: Vec<HeroView>,
-    frontline: usize,
-    support: usize,
-    reserve: Vec<ReserveView>,
+    /// Frontline slots, left to right.
+    frontline: Vec<Option<HeroView>>,
+    support: Vec<HeroView>,
+    hero_hand: Vec<HandHeroView>,
+    specials: Vec<HandHeroView>,
     hand: Vec<CardView>,
     supply: u16,
     deck_size: usize,
+    hero_deck_size: usize,
     purgatory: usize,
 }
 
-fn hero_view(game: &Game, player: PlayerId, hero: HeroId) -> Option<HeroView> {
+/// The pending attack, as the defender's response bar shows it.
+#[derive(Clone, PartialEq)]
+struct ResponseView {
+    defender: PlayerId,
+    attacker: String,
+    target: String,
+    strength: u16,
+    defense: u16,
+    unblockable: bool,
+    taunted: bool,
+    options: Vec<(Action, String)>,
+}
+
+fn response_view(game: &Game, attack: AttackView) -> ResponseView {
+    let name = |player: PlayerId, hero: HeroId| {
+        game.hero_definition(player, hero)
+            .map(|definition| definition.name)
+            .unwrap_or_default()
+    };
+    let defender = attack.defender;
+    let hand = game.hand_cards(defender).unwrap_or_default();
+    let card_name = |id: CardId| {
+        hand.iter()
+            .find(|card| card.id == id)
+            .map(|card| card.name.clone())
+            .unwrap_or_default()
+    };
+    let options = game
+        .response_options()
+        .into_iter()
+        .map(|action| {
+            let label = match action {
+                Action::Taunt { hero } => format!("🛡 TAUNT · {}", name(defender, hero)),
+                Action::PlayAbility { card, source, .. } => {
+                    format!("✧ {} · {}", card_name(card), name(defender, source))
+                }
+                Action::PlayItem { card, .. } => format!("◇ {}", card_name(card)),
+                other => format!("{other:?}"),
+            };
+            (action, label)
+        })
+        .collect();
+    ResponseView {
+        defender,
+        attacker: name(attack.attacker_player, attack.attacker),
+        target: name(defender, attack.target),
+        strength: attack.strength,
+        defense: game.hero_defense(defender, attack.target).unwrap_or(0),
+        unblockable: attack.unblockable,
+        taunted: attack.taunted,
+        options,
+    }
+}
+
+/// The supply-shortage choice: frontline heroes with upkeep, and whether
+/// each is currently withheld.
+#[derive(Clone, PartialEq)]
+struct UpkeepPanel {
+    owed: u16,
+    supply: u16,
+    heroes: Vec<(HeroId, String, u8, bool)>,
+}
+
+fn upkeep_panel(game: &Game, player: PlayerId) -> Option<UpkeepPanel> {
+    let upkeep = game.upkeep(player)?;
+    let heroes = game
+        .field(player)?
+        .into_iter()
+        .filter(|(_, role, status)| role.is_frontline() && *status != HeroStatus::Purged)
+        .filter_map(|(id, _, _)| {
+            let definition = game.hero_definition(player, id)?;
+            (definition.upkeep_cost > 0).then(|| {
+                (
+                    id,
+                    definition.name,
+                    definition.upkeep_cost,
+                    upkeep.withheld.contains(&id),
+                )
+            })
+        })
+        .collect();
+    Some(UpkeepPanel {
+        owed: upkeep.owed,
+        supply: upkeep.supply,
+        heroes,
+    })
+}
+
+fn hero_view(game: &Game, player: PlayerId, hero: HeroId, ctx: &ViewCtx) -> Option<HeroView> {
     let definition = game.hero_definition(player, hero)?;
     let role = game.hero_role(player, hero);
     let role_options = definition
         .roles
         .iter()
         .copied()
-        .filter(|&role| game.can_perform(player, Action::ChangeRole { hero, role }))
+        .filter(|&role| {
+            game.can_perform(
+                player,
+                Action::ChangeRole {
+                    hero,
+                    role,
+                    slot: None,
+                },
+            )
+        })
         .collect();
+    let defending = ctx.pending.is_some_and(|attack| attack.defender == player);
     Some(HeroView {
         owner: player,
+        commander: game.commander_id(player) == Some(hero),
         abilities: ability_views(game, player, &definition),
         portrait: portrait_uri(player, hero),
         status: game.hero_status(player, hero),
@@ -836,41 +1095,51 @@ fn hero_view(game: &Game, player: PlayerId, hero: HeroId) -> Option<HeroView> {
         can_attack: role.is_some() && game.can_hero_attack(player, hero),
         role_options,
         role,
+        flags: game.hero_flags(player, hero).unwrap_or(HeroFlags {
+            taunt: definition.taunt,
+            ..HeroFlags::default()
+        }),
+        under_attack: defending && ctx.pending.is_some_and(|attack| attack.target == hero),
+        taunt_ready: defending && ctx.taunters.contains(&hero),
         definition,
     })
 }
 
-fn player_view(game: &Game, player: PlayerId) -> PlayerView {
+fn player_view(game: &Game, player: PlayerId, ctx: &ViewCtx) -> PlayerView {
     let commander_id = game.commander_id(player).unwrap_or_default();
-    let field = game.field(player).unwrap_or_default();
-    let frontline = field
-        .iter()
-        .filter(|(_, role, _)| role.is_frontline())
-        .count();
-    let support = field.len() - frontline;
-    let mut field: Vec<HeroView> = field
-        .iter()
-        .filter(|(id, _, _)| *id != commander_id)
-        .filter_map(|(id, _, _)| hero_view(game, player, *id))
-        .collect();
-    field.sort_by_key(|hero| hero.role.map(role_order));
-    let reserve_view = |definition: HeroDefinition, special: bool| ReserveView {
+    let mut frontline: Vec<Option<HeroView>> = vec![None; ZONE_CAPACITY];
+    let mut support = Vec::new();
+    for (id, role, _) in game.field(player).unwrap_or_default() {
+        let Some(view) = hero_view(game, player, id, ctx) else {
+            continue;
+        };
+        match view.flags.slot {
+            Some(slot) if role.is_frontline() && slot < ZONE_CAPACITY => frontline[slot] = Some(view),
+            _ => support.push(view),
+        }
+    }
+    support.sort_by_key(|hero| hero.definition.id);
+    let hand_hero_view = |definition: HeroDefinition, special: bool| HandHeroView {
         portrait: portrait_uri(player, definition.id),
-        summon_roles: summon_roles(game, player, definition.id),
+        summon_roles: if special {
+            Vec::new()
+        } else {
+            summon_roles(game, player, definition.id, None)
+        },
         special,
         definition,
     };
-    let reserve = game
-        .hero_reserve(player)
+    let hero_hand = game
+        .hero_hand(player)
         .unwrap_or_default()
         .into_iter()
-        .map(|hero| reserve_view(hero, false))
-        .chain(
-            game.special_hero_reserve(player)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|hero| reserve_view(hero, true)),
-        )
+        .map(|hero| hand_hero_view(hero, false))
+        .collect();
+    let specials = game
+        .special_hero_reserve(player)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|hero| hand_hero_view(hero, true))
         .collect();
     let playable = game.playable_cards(player);
     let hand = game
@@ -888,6 +1157,7 @@ fn player_view(game: &Game, player: PlayerId) -> PlayerView {
             .filter(|&action| game.can_perform(player, action));
             CardView {
                 effect: card_effect_text(game, player, &card.kind),
+                owners: card_owners(game, player, &card.kind),
                 playable: playable.contains(&card.id),
                 instant,
                 card,
@@ -896,15 +1166,20 @@ fn player_view(game: &Game, player: PlayerId) -> PlayerView {
         .collect();
 
     PlayerView {
-        commander: hero_view(game, player, commander_id),
+        commander: if game.commander_deployed(player) {
+            None
+        } else {
+            hero_view(game, player, commander_id, ctx)
+        },
         commander_deployable: game.can_perform(player, Action::DeployCommander),
-        field,
         frontline,
         support,
-        reserve,
+        hero_hand,
+        specials,
         hand,
         supply: game.supply(player).unwrap_or_default(),
         deck_size: game.deck_size(player).unwrap_or_default(),
+        hero_deck_size: game.hero_deck_size(player).unwrap_or_default(),
         purgatory: game.purgatory(player).map_or(0, |heroes| heroes.len()),
     }
 }
@@ -913,8 +1188,8 @@ fn player_view(game: &Game, player: PlayerId) -> PlayerView {
 // Components
 // ---------------------------------------------------------------------------
 
-/// One player's side of the table: commander plus the shared hero field.
-/// Hands and reserves are deliberately not shown here (see [`Dock`]).
+/// One player's side of the table: the waiting commander, the frontline and
+/// the support zone. Hands are deliberately not shown here (see [`Dock`]).
 #[component]
 fn FieldRow(
     view: PlayerView,
@@ -940,7 +1215,8 @@ fn FieldRow(
                 div { class: "player-counters",
                     span { "SUPPLY " strong { "{view.supply}" } }
                     span { "HAND " strong { "{view.hand.len()}" } }
-                    span { "RESERVE " strong { "{view.reserve.len()}" } }
+                    span { "HEROES " strong { "{view.hero_hand.len()}" } }
+                    span { "HERO DECK " strong { "{view.hero_deck_size}" } }
                     span { "DECK " strong { "{view.deck_size}" } }
                     span { title: "Purgatórium", "PURGATORY " strong { "{view.purgatory}" } }
                 }
@@ -948,9 +1224,10 @@ fn FieldRow(
             div { class: "player-board",
                 section { class: "commander-zone", aria_label: "{name} commander",
                     if let Some(hero) = view.commander {
-                        HeroCard { hero, commander: true, active, held, targets: targets.clone() }
+                        HeroCard { hero, active, held, targets: targets.clone() }
+                        span { class: "commander-note", "WAITING OFF FIELD" }
                     } else {
-                        EmptySlot { label: "Commander unavailable" }
+                        EmptySlot { label: "✦ Commander is on the frontline" }
                     }
                     if active && view.commander_deployable {
                         button {
@@ -961,7 +1238,6 @@ fn FieldRow(
                     }
                 }
                 FieldZone {
-                    heroes: view.field,
                     frontline: view.frontline,
                     support: view.support,
                     active,
@@ -974,18 +1250,19 @@ fn FieldRow(
 }
 
 /// Dismissible drawers over the bottom of the table holding the active
-/// player's hand and hero reserve. They tuck away while something is held so
+/// player's hand and hero hand. They tuck away while something is held so
 /// the field underneath is free to drop on.
 #[component]
 fn Dock(
     hand: Vec<CardView>,
-    reserve: Vec<ReserveView>,
+    hero_hand: Vec<HandHeroView>,
+    specials: Vec<HandHeroView>,
     open: Option<DockTab>,
     held: Option<Held>,
 ) -> Element {
     let table = use_context::<Table>();
     let playable = hand.iter().filter(|card| card.playable).count();
-    let summonable = reserve
+    let summonable = hero_hand
         .iter()
         .filter(|hero| !hero.summon_roles.is_empty())
         .count();
@@ -1012,9 +1289,9 @@ fn Dock(
                     if playable > 0 { span { class: "dock-badge", "{playable} PLAYABLE" } }
                 }
                 button {
-                    class: tab_class(DockTab::Reserve),
-                    onclick: move |_| table.toggle_dock(DockTab::Reserve),
-                    "RESERVE {reserve.len()}"
+                    class: tab_class(DockTab::Heroes),
+                    onclick: move |_| table.toggle_dock(DockTab::Heroes),
+                    "HEROES {hero_hand.len()}"
                     if summonable > 0 { span { class: "dock-badge", "{summonable} READY" } }
                 }
             }
@@ -1038,13 +1315,21 @@ fn Dock(
                                 }
                             }
                         },
-                        DockTab::Reserve => rsx! {
-                            if reserve.is_empty() {
-                                div { class: "empty-hand", "Reserve is empty" }
+                        DockTab::Heroes => rsx! {
+                            if hero_hand.is_empty() {
+                                div { class: "empty-hand", "No heroes in hand — draw one at the end of your turn" }
                             } else {
                                 div { class: "reserve-list",
-                                    for hero in reserve {
-                                        ReserveHero { key: "{hero.definition.id}", hero, active: true, held }
+                                    for hero in hero_hand {
+                                        HandHero { key: "{hero.definition.id}", hero, active: true, held }
+                                    }
+                                }
+                            }
+                            if !specials.is_empty() {
+                                p { class: "dock-section-title", "SPECIAL HEROES · ONLY SUMMONED BY ABILITIES" }
+                                div { class: "reserve-list",
+                                    for hero in specials {
+                                        HandHero { key: "{hero.definition.id}", hero, active: false, held }
                                     }
                                 }
                             }
@@ -1056,23 +1341,30 @@ fn Dock(
     }
 }
 
-/// All of a player's non-commander heroes in one area. Roles are shown by
-/// the colored corner on each card rather than by separate lanes.
+/// A player's heroes: five numbered frontline slots and the support zone.
+/// Slot order matters: taunts and multi-target attacks reach neighbours.
 #[component]
 fn FieldZone(
-    heroes: Vec<HeroView>,
-    frontline: usize,
-    support: usize,
+    frontline: Vec<Option<HeroView>>,
+    support: Vec<HeroView>,
     active: bool,
     held: Option<Held>,
     targets: Vec<Spot>,
 ) -> Element {
     let table = use_context::<Table>();
     let is_target = active && targets.contains(&Spot::Field);
+    let support_target = active && targets.contains(&Spot::SupportZone);
+    let front_count = frontline.iter().flatten().count();
+    let support_count = support.len();
     let class_name = if is_target {
         "field-zone drop-target"
     } else {
         "field-zone"
+    };
+    let support_class = if support_target {
+        "lane support-lane drop-target"
+    } else {
+        "lane support-lane"
     };
 
     rsx! {
@@ -1090,26 +1382,67 @@ fn FieldZone(
                     table.target(Spot::Field);
                 }
             },
-            div { class: "field-heading",
-                span { "FIELD" }
-                span { class: "field-capacity",
+            div { class: "lane front-lane",
+                div { class: "lane-label",
                     span { class: "legend-dot role-attacker" }
                     span { class: "legend-dot role-defender" }
-                    "FRONT {frontline}/{ZONE_CAPACITY}"
+                    "FRONTLINE {front_count}/{ZONE_CAPACITY}"
                 }
-                span { class: "field-capacity",
-                    span { class: "legend-dot role-support" }
-                    "SUPPORT {support}/{ZONE_CAPACITY}"
+                div { class: "front-slots",
+                    for (slot, entry) in frontline.into_iter().enumerate() {
+                        div { key: "{slot}", class: "slot-cell",
+                            if let Some(hero) = entry {
+                                HeroCard { hero, active, held, targets: targets.clone() }
+                            } else {
+                                div {
+                                    class: if active && targets.contains(&Spot::FrontSlot(slot)) { "empty-slot drop-target" } else { "empty-slot" },
+                                    ondragover: move |event| event.prevent_default(),
+                                    ondrop: move |event| {
+                                        event.prevent_default();
+                                        event.stop_propagation();
+                                        if active {
+                                            table.drop_on(Spot::FrontSlot(slot));
+                                        }
+                                    },
+                                    onclick: move |event| {
+                                        event.stop_propagation();
+                                        if active && held.is_some() {
+                                            table.target(Spot::FrontSlot(slot));
+                                        }
+                                    },
+                                    span { class: "slot-number", "{slot + 1}" }
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            if heroes.is_empty() {
-                div { class: "field-empty",
-                    if is_target { "DROP HERE" } else { "No heroes deployed" }
+            div {
+                class: "{support_class}",
+                ondragover: move |event| event.prevent_default(),
+                ondrop: move |event| {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    if active {
+                        table.drop_on(Spot::SupportZone);
+                    }
+                },
+                onclick: move |event| {
+                    event.stop_propagation();
+                    if active && held.is_some() {
+                        table.target(Spot::SupportZone);
+                    }
+                },
+                div { class: "lane-label",
+                    span { class: "legend-dot role-support" }
+                    "SUPPORT {support_count}/{ZONE_CAPACITY}"
                 }
-            } else {
-                div { class: "hero-field",
-                    for hero in heroes {
-                        HeroCard { key: "{hero.definition.id}", hero, commander: false, active, held, targets: targets.clone() }
+                div { class: "support-heroes",
+                    if support.is_empty() {
+                        span { class: "field-empty", if support_target { "DROP HERE" } else { "No support heroes" } }
+                    }
+                    for hero in support {
+                        HeroCard { key: "{hero.definition.id}", hero, active, held, targets: targets.clone() }
                     }
                 }
             }
@@ -1118,15 +1451,10 @@ fn FieldZone(
 }
 
 #[component]
-fn HeroCard(
-    hero: HeroView,
-    commander: bool,
-    active: bool,
-    held: Option<Held>,
-    targets: Vec<Spot>,
-) -> Element {
+fn HeroCard(hero: HeroView, active: bool, held: Option<Held>, targets: Vec<Spot>) -> Element {
     let table = use_context::<Table>();
     let id = hero.definition.id;
+    let commander = hero.commander;
     let on_field = hero.status.is_some();
     let spot = if active {
         Spot::Own(id)
@@ -1140,6 +1468,7 @@ fn HeroCard(
     let owner = hero.owner;
     let abilities_open = *table.open_abilities.read() == Some((owner, id));
     let pickable = active && hero.can_attack;
+    let taunt_ready = hero.taunt_ready;
 
     let mut classes = vec!["hero-card", hero.role.map(role_class).unwrap_or("")];
     if commander {
@@ -1158,18 +1487,51 @@ fn HeroCard(
     if pickable {
         classes.push("pickable");
     }
+    if hero.under_attack {
+        classes.push("under-attack");
+    }
+    if taunt_ready {
+        classes.push("taunt-ready");
+    }
     match hero.status {
         Some(HeroStatus::Down | HeroStatus::DownUntilPreparation) => classes.push("is-down"),
         Some(HeroStatus::Purged) => classes.push("is-purged"),
         _ => {}
     }
     let class_name = classes.join(" ");
-    let role_text = hero.role.map(role_label).unwrap_or("NOT DEPLOYED");
-    let status_text = hero.status.map(status_label).unwrap_or("RESERVE");
+    let role_text = hero.role.map(role_label).unwrap_or("OFF FIELD");
+    let status_text = hero.status.map(status_label).unwrap_or("WAITING");
     let genome_text = match hero.genome {
         Some(genome) => format!("{genome}/{}", hero.definition.genome),
         None => hero.definition.genome.to_string(),
     };
+    let taunt = hero.flags.taunt.map(|direction| {
+        let mut class = "taunt-badge".to_string();
+        if hero.flags.taunt_used {
+            class.push_str(" used");
+        } else if hero.role.is_some() && hero.role != Some(Role::Defender) {
+            class.push_str(" idle");
+        }
+        let title = if hero.flags.taunt_used {
+            "Taunt used this round"
+        } else {
+            "Taunt: can pull an attack on the neighbour this arrow points at (defenders only, once per round)"
+        };
+        (class, taunt_arrow(direction), title)
+    });
+    let mut chips = Vec::new();
+    if hero.flags.spent {
+        chips.push(("SPENT", "Changed role this turn"));
+    }
+    if hero.flags.disabled {
+        chips.push(("CAN'T ATTACK", "Disabled by an ability"));
+    }
+    if hero.flags.sealed {
+        chips.push(("SEALED", "Down for good; can't be recovered"));
+    }
+    if hero.flags.protected {
+        chips.push(("PROTECTED", "Can't be attacked this turn"));
+    }
 
     rsx! {
         article {
@@ -1187,7 +1549,9 @@ fn HeroCard(
             },
             onclick: move |event| {
                 event.stop_propagation();
-                if on_field && is_target {
+                if taunt_ready {
+                    table.act(Action::Taunt { hero: id });
+                } else if on_field && is_target {
                     table.target(spot);
                 } else if held == Some(Held::Hero(id)) {
                     table.cancel();
@@ -1199,7 +1563,10 @@ fn HeroCard(
             },
             div { class: "hero-card-topline",
                 span { class: "hero-card-id", "H-{id:03}" }
-                if commander { span { class: "commander-seal", "✦ ANOINTED" } }
+                if let Some((class, arrow, title)) = taunt {
+                    span { class: "{class}", title: "{title}", "{arrow}" }
+                }
+                if commander { span { class: "commander-seal", "✦" } }
             }
             img { class: "hero-portrait", src: "{hero.portrait}", alt: "", draggable: "false" }
             h4 { "{hero.definition.name}" }
@@ -1214,6 +1581,16 @@ fn HeroCard(
             }
             if let Some(equipment) = hero.equipment {
                 div { class: "hero-equipment", "⚔ {equipment}" }
+            }
+            if !chips.is_empty() {
+                div { class: "hero-flags",
+                    for (label, title) in chips {
+                        span { class: "hero-flag", title: "{title}", "{label}" }
+                    }
+                }
+            }
+            if taunt_ready {
+                div { class: "taunt-call", "CLICK TO TAUNT" }
             }
             if !hero.abilities.is_empty() {
                 div { class: if abilities_open { "hero-abilities open" } else { "hero-abilities" },
@@ -1266,10 +1643,10 @@ fn HeroCard(
                     for role in hero.role_options.clone() {
                         button {
                             class: "chip-button role-button {role_class(role)}",
-                            title: "Change role to {role_label(role)}",
+                            title: "Change role to {role_label(role)} (spends this hero's turn)",
                             onclick: move |event| {
                                 event.stop_propagation();
-                                table.act(Action::ChangeRole { hero: id, role });
+                                table.act(Action::ChangeRole { hero: id, role, slot: None });
                             },
                             "→ {role_short(role)}"
                         }
@@ -1307,17 +1684,24 @@ fn AbilityButton(hero: HeroId, ability: AbilityView, compact: bool) -> Element {
 /// Full-screen view of one hero: the card enlarged on the left, every
 /// detail and ability on the right.
 #[component]
-fn HeroInspector(hero: HeroView, commander: bool) -> Element {
+fn HeroInspector(hero: HeroView) -> Element {
     let table = use_context::<Table>();
     let id = hero.definition.id;
+    let commander = hero.commander;
     let definition = hero.definition.clone();
     let role_class_name = hero.role.map(role_class).unwrap_or("");
-    let role_text = hero.role.map(role_label).unwrap_or("NOT DEPLOYED");
-    let status_text = hero.status.map(status_label).unwrap_or("RESERVE");
+    let role_text = hero.role.map(role_label).unwrap_or("OFF FIELD");
+    let status_text = hero.status.map(status_label).unwrap_or("WAITING");
     let roles = definition
         .roles
         .iter()
         .map(|role| role_label(*role))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let lineage = [&definition.race, &definition.class, &definition.rank]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .cloned()
         .collect::<Vec<_>>()
         .join(" · ");
     let genome_text = match hero.genome {
@@ -1333,6 +1717,15 @@ fn HeroInspector(hero: HeroView, commander: bool) -> Element {
     };
     let attack_note = stat_note(hero.attack, definition.attack);
     let defense_note = stat_note(hero.defense, definition.defense);
+    let traits: Vec<String> = definition.traits.iter().map(trait_text).collect();
+    let taunt_text = definition.taunt.map(|direction| {
+        let side = match direction {
+            TauntDirection::Left => "left neighbour",
+            TauntDirection::Right => "right neighbour",
+            TauntDirection::Both => "both neighbours",
+        };
+        format!("{} {side}", taunt_arrow(direction))
+    });
     let mut card_classes = vec!["inspector-card", role_class_name];
     if commander {
         // Not `commander-card`: that class sizes the small field cards.
@@ -1369,6 +1762,9 @@ fn HeroInspector(hero: HeroView, commander: bool) -> Element {
                     if let Some(equipment) = hero.equipment.clone() {
                         div { class: "hero-equipment", "⚔ {equipment}" }
                     }
+                    if !definition.passive.is_empty() {
+                        p { class: "inspector-card-passive", "{definition.passive}" }
+                    }
                     if !hero.abilities.is_empty() {
                         ul { class: "inspector-card-abilities",
                             for ability in hero.abilities.clone() {
@@ -1393,6 +1789,9 @@ fn HeroInspector(hero: HeroView, commander: bool) -> Element {
                     }
                     h1 { "{definition.name}" }
                     p { class: "inspector-roles", "{roles}" }
+                    if !lineage.is_empty() {
+                        p { class: "inspector-roles", "{lineage}" }
+                    }
                     dl { class: "inspector-facts",
                         div { dt { "Attack" } dd { "{hero.attack}" small { "{attack_note}" } } }
                         div { dt { "Defense" } dd { "{hero.defense}" small { "{defense_note}" } } }
@@ -1401,13 +1800,34 @@ fn HeroInspector(hero: HeroView, commander: bool) -> Element {
                         div { dt { "Summon cost" } dd { "{definition.summon_cost} supply" } }
                         div { dt { "Upkeep" } dd { "{definition.upkeep_cost} supply" } }
                         div { dt { "Production" } dd { "{definition.supply_production} supply" } }
+                        if let Some(taunt) = taunt_text {
+                            div { dt { "Taunt" } dd { "{taunt}" } }
+                        }
+                        if let Some(slot) = hero.flags.slot {
+                            div { dt { "Frontline slot" } dd { "{slot + 1}" } }
+                        }
                         if let Some(equipment) = hero.equipment.clone() {
                             div { dt { "Equipment" } dd { "{equipment}" } }
                         }
                     }
+                    if !definition.passive.is_empty() || !traits.is_empty() {
+                        h3 { "PASSIVE" }
+                        if !definition.passive.is_empty() {
+                            p { class: "inspector-passive", "{definition.passive}" }
+                        }
+                        if traits.is_empty() {
+                            p { class: "inspector-trait-note", "Not automated yet: apply it by hand." }
+                        } else {
+                            ul { class: "inspector-traits",
+                                for text in traits {
+                                    li { "⚙ {text}" }
+                                }
+                            }
+                        }
+                    }
                     h3 { "ABILITIES" }
                     if hero.abilities.is_empty() {
-                        p { class: "inspector-empty", "This hero has no abilities." }
+                        p { class: "inspector-empty", "This hero has no built-in abilities; its ability cards are in the mixed deck." }
                     }
                     for ability in hero.abilities.clone() {
                         div { key: "{ability.index}", class: "inspector-ability ability-{ability.state().0}",
@@ -1431,18 +1851,23 @@ fn HeroInspector(hero: HeroView, commander: bool) -> Element {
     }
 }
 
+/// A hero in the hero hand (or the special roster, which can't be summoned
+/// directly).
 #[component]
-fn ReserveHero(hero: ReserveView, active: bool, held: Option<Held>) -> Element {
+fn HandHero(hero: HandHeroView, active: bool, held: Option<Held>) -> Element {
     let table = use_context::<Table>();
     let id = hero.definition.id;
     let summonable = active && !hero.summon_roles.is_empty();
-    let roles = hero
+    let mut roles = hero
         .definition
         .roles
         .iter()
         .map(|role| role_label(*role))
         .collect::<Vec<_>>()
         .join(" · ");
+    if let Some(direction) = hero.definition.taunt {
+        roles.push_str(&format!(" · TAUNT {}", taunt_arrow(direction)));
+    }
     let role_text = if hero.special {
         format!("SPECIAL · {roles}")
     } else {
@@ -1452,7 +1877,7 @@ fn ReserveHero(hero: ReserveView, active: bool, held: Option<Held>) -> Element {
     if summonable {
         classes.push("pickable");
     }
-    if held == Some(Held::Reserve(id)) {
+    if held == Some(Held::HandHero(id)) {
         classes.push("held");
     }
     let class_name = classes.join(" ");
@@ -1461,11 +1886,11 @@ fn ReserveHero(hero: ReserveView, active: bool, held: Option<Held>) -> Element {
         div {
             class: "{class_name}",
             draggable: if summonable { "true" } else { "false" },
-            ondragstart: move |_| table.start_drag(Held::Reserve(id)),
+            ondragstart: move |_| table.start_drag(Held::HandHero(id)),
             ondragend: move |_| table.end_drag(),
             onclick: move |_| {
                 if summonable {
-                    table.toggle(Held::Reserve(id));
+                    table.toggle(Held::HandHero(id));
                 }
             },
             img {
@@ -1498,7 +1923,7 @@ fn ReserveHero(hero: ReserveView, active: bool, held: Option<Held>) -> Element {
                                 title: "Summon as {role_label(role)}",
                                 onclick: move |event| {
                                     event.stop_propagation();
-                                    table.act(Action::Summon { hero: id, role });
+                                    table.act(Action::Summon { hero: id, role, slot: None });
                                 },
                                 "+ {role_short(role)}"
                             }
@@ -1514,6 +1939,7 @@ fn ReserveHero(hero: ReserveView, active: bool, held: Option<Held>) -> Element {
 fn HandCard(card: CardView, active: bool, held: Option<Held>) -> Element {
     let table = use_context::<Table>();
     let id = card.card.id;
+    let reaction = card.card.is_reaction();
     let (kind, cost, accent, symbol, verb) = match &card.card.kind {
         MixedCardKind::Ability { genome_cost, .. } => (
             "ABILITY",
@@ -1526,6 +1952,11 @@ fn HandCard(card: CardView, active: bool, held: Option<Held>) -> Element {
         MixedCardKind::Equipment { .. } => {
             ("EQUIPMENT", "ATTACH".to_string(), "equipment", "⚔", "EQUIP")
         }
+    };
+    let kind = if reaction {
+        format!("{kind} · REACTION")
+    } else {
+        kind.to_string()
     };
     let playable = active && card.playable;
     let is_held = matches!(held, Some(Held::Card { card, .. }) if card == id);
@@ -1555,11 +1986,17 @@ fn HandCard(card: CardView, active: bool, held: Option<Held>) -> Element {
                 }
             },
             div { class: "mixed-card-top",
-                span { class: "mixed-card-id", "C-{id}" }
+                span { class: "mixed-card-id", "C-{card.card.catalog_id}" }
                 span { class: "mixed-card-cost", "{cost}" }
             }
             span { class: "mixed-card-symbol", "{symbol}" }
-            strong { "{card.card.name}" }
+            strong { title: "{card.card.name}", "{card.card.name}" }
+            if let Some(owners) = card.owners.clone() {
+                span { class: "mixed-card-owners", title: "{owners}", "{owners}" }
+            }
+            if !card.card.text.is_empty() {
+                p { class: "mixed-card-text", "{card.card.text}" }
+            }
             p { class: "mixed-card-effect", "{card.effect}" }
             div { class: "mixed-card-footer",
                 span { "{kind}" }
@@ -1601,15 +2038,63 @@ fn EmptySlot(label: &'static str) -> Element {
 // Text helpers
 // ---------------------------------------------------------------------------
 
+/// "Only Kano Obshole" for cards limited to particular heroes.
+fn card_owners(game: &Game, player: PlayerId, kind: &MixedCardKind) -> Option<String> {
+    let heroes = match kind {
+        MixedCardKind::Ability { heroes, .. } | MixedCardKind::Equipment { heroes, .. } => heroes,
+        MixedCardKind::Item { .. } => return None,
+    };
+    if heroes.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = heroes
+        .iter()
+        .filter_map(|&hero| game.hero_definition(player, hero).map(|d| d.name))
+        .collect();
+    let first = names.first()?;
+    Some(if names.len() > 1 {
+        format!("ONLY {first} +{}", names.len() - 1)
+    } else {
+        format!("ONLY {first}")
+    })
+}
+
 fn card_effect_text(game: &Game, player: PlayerId, kind: &MixedCardKind) -> String {
     match kind {
         MixedCardKind::Ability { effect, .. } => match effect {
-            AbilityEffect::Attack { power } => {
-                format!("Combat: the source hero attacks with +{power} power.")
+            AbilityEffect::Attack {
+                power,
+                reaches_support,
+                unblockable,
+                extra_targets,
+                all_targets,
+                purge,
+                discard_equipment,
+            } => {
+                let mut text = format!("Combat: attack with +{power}");
+                if *all_targets {
+                    text.push_str(", hitting every enemy hero");
+                } else if *extra_targets > 0 {
+                    text.push_str(&format!(" and {extra_targets} nearest frontline hero(es)"));
+                }
+                if *reaches_support {
+                    text.push_str("; reaches the support zone");
+                }
+                if *unblockable {
+                    text.push_str("; can't be blocked");
+                }
+                if *purge {
+                    text.push_str("; downed heroes go to the Purgatórium");
+                }
+                if *discard_equipment {
+                    text.push_str("; discards the equipment");
+                }
+                text.push('.');
+                text
             }
             AbilityEffect::RestoreGenome { amount } => format!("Restore {amount} genome."),
             AbilityEffect::GenerateSupply { amount } => format!("Gain {amount} supply."),
-            AbilityEffect::RecoverHero => "Recover one of your downed heroes.".into(),
+            AbilityEffect::RecoverHero => "Support zone: stand a downed ally back up.".into(),
             AbilityEffect::SummonSpecial { hero, role } => {
                 let name = game
                     .hero_definition(player, *hero)
@@ -1617,19 +2102,111 @@ fn card_effect_text(game: &Game, player: PlayerId, kind: &MixedCardKind) -> Stri
                     .unwrap_or_else(|| format!("hero {hero}"));
                 format!("Summon {name} as {}.", role_label(*role).to_lowercase())
             }
+            AbilityEffect::Block { self_only } => {
+                if *self_only {
+                    "Reaction: dodge an attack on this hero.".into()
+                } else {
+                    "Reaction: block an attack.".into()
+                }
+            }
+            AbilityEffect::Disable {
+                permanent,
+                extra_targets,
+            } => {
+                let who = if *extra_targets > 0 {
+                    format!("An enemy hero and {extra_targets} neighbour(s)")
+                } else {
+                    "An enemy hero".into()
+                };
+                let when = if *permanent {
+                    "for the rest of the duel"
+                } else {
+                    "on their next turn"
+                };
+                format!("{who} can't attack {when}.")
+            }
+            AbilityEffect::Seal => "Knock an enemy hero down for good.".into(),
+            AbilityEffect::Buff { attack, defense } => {
+                format!("This hero gets {attack:+} ATK, {defense:+} DEF this turn.")
+            }
+            AbilityEffect::ResurrectHero => {
+                "Return your latest fallen hero from the Purgatórium to your hand.".into()
+            }
+            AbilityEffect::Manual => "Not automated: resolve the card text by hand.".into(),
         },
-        MixedCardKind::Item { effect } => match effect {
+        MixedCardKind::Item { effect, .. } => match effect {
             ItemEffect::DrawCards { amount } => format!("Draw {amount} card(s)."),
             ItemEffect::RestoreGenome { amount } => {
                 format!("Restore {amount} genome on a hero.")
             }
             ItemEffect::GenerateSupply { amount } => format!("Gain {amount} supply."),
             ItemEffect::RecoverHero => "Recover one of your downed heroes.".into(),
+            ItemEffect::BuffClass {
+                class,
+                attack,
+                defense,
+            } => format!("Your {class} heroes get {attack:+} ATK, {defense:+} DEF this turn."),
+            ItemEffect::LockAttacks => "Nobody can attack for the rest of this turn.".into(),
+            ItemEffect::Protect { zones } => format!(
+                "Pick a frontline hero: it and the zones next to it ({zones} in all) can't be attacked this turn."
+            ),
+            ItemEffect::SearchHero { cost } => {
+                format!("Pay {cost} supply: take a hero from your hero deck.")
+            }
+            ItemEffect::Reinforce { cost, margin } => format!(
+                "If the enemy frontline has {margin}+ more heroes, pay {cost} supply: a hero from your hero deck joins the frontline."
+            ),
+            ItemEffect::Manual => "Not automated: resolve the card text by hand.".into(),
         },
         MixedCardKind::Equipment {
             attack_bonus,
             defense_bonus,
+            ..
         } => format!("Equip: {attack_bonus:+} ATK, {defense_bonus:+} DEF."),
+    }
+}
+
+fn trait_text(t: &HeroTrait) -> String {
+    match t {
+        HeroTrait::Unavoidable => "Its attacks can't be dodged or blocked.".into(),
+        HeroTrait::ReachesSupport => "May attack the support zone.".into(),
+        HeroTrait::Guardian => "While it is on the frontline, enemies may only attack it.".into(),
+        HeroTrait::KillBounty { supply } => {
+            format!("As commander: +{supply} supply per enemy hero sent to the Purgatórium.")
+        }
+        HeroTrait::GenomeAura { amount } => {
+            format!("Every turn, your heroes regain {amount} genome.")
+        }
+        HeroTrait::GrowthOnKill { attack, defense } => {
+            format!("{attack:+} ATK / {defense:+} DEF for every hero it defeats.")
+        }
+        HeroTrait::RaceAttackAura { race, amount } => {
+            format!("Your {race} heroes get {amount:+} ATK.")
+        }
+        HeroTrait::AloneDefense { amount } => {
+            format!("{amount:+} DEF while alone on the frontline.")
+        }
+        HeroTrait::WithAlliesAttack { names, amount } => {
+            format!("{amount:+} ATK while any of {} is on your side.", names.join(", "))
+        }
+        HeroTrait::PerEnemyFrontline {
+            attack,
+            defense,
+            min,
+        } => format!(
+            "With {min}+ enemy frontline heroes: {attack:+} ATK / {defense:+} DEF per hero."
+        ),
+        HeroTrait::SummonWith { heroes } => {
+            format!("Brings {} special hero(es) with it.", heroes.len())
+        }
+    }
+}
+
+fn taunt_arrow(direction: TauntDirection) -> &'static str {
+    match direction {
+        TauntDirection::Left => "◀",
+        TauntDirection::Right => "▶",
+        TauntDirection::Both => "◀▶",
     }
 }
 
@@ -1640,8 +2217,14 @@ fn held_hint(game: &Game, player: PlayerId, held: Held) -> String {
             .unwrap_or_default()
     };
     match held {
-        Held::Reserve(hero) => format!("Summoning {} — drop it on your field.", hero_name(hero)),
-        Held::Placing(hero) => format!("Summon {} as:", hero_name(hero)),
+        Held::HandHero(hero) => format!(
+            "Summoning {} — drop it on a frontline slot or the support zone.",
+            hero_name(hero)
+        ),
+        Held::Placing { hero, slot } => match slot {
+            Some(slot) => format!("Summon {} into slot {} as:", hero_name(hero), slot + 1),
+            None => format!("Summon {} as:", hero_name(hero)),
+        },
         Held::Hero(hero) => format!("{} — drop on an enemy hero to attack.", hero_name(hero)),
         Held::HeroAbility { hero, ability } => {
             let name = game
@@ -1689,18 +2272,29 @@ fn error_text(err: &GameError) -> String {
         GameError::ZoneFull(role) => {
             format!("The {} zone is full.", role_label(*role).to_lowercase())
         }
+        GameError::InvalidSlot => "That frontline slot is taken.".into(),
         GameError::HeroUnavailable => "That hero can't do that right now.".into(),
         GameError::CannotAttack => "That hero can't attack right now.".into(),
         GameError::InvalidTarget => "That's not a valid target.".into(),
         GameError::InvalidRole => "That hero can't take that role.".into(),
         GameError::AlreadyChangedRole => "That hero already changed role this turn.".into(),
+        GameError::HeroActed => {
+            "That hero has used its turn (it acted, or it changed role).".into()
+        }
         GameError::CommanderNotDeployable => {
-            "The commander can only deploy when no other hero can be summoned.".into()
+            "The commander only deploys onto an empty field: when nothing else can be summoned, or from your third turn.".into()
         }
         GameError::GameFinished => "The game is over.".into(),
         GameError::InvalidCardType => "That card can't be used that way.".into(),
         GameError::AbilityAlreadyUsed => "That ability was already used this turn.".into(),
         GameError::AbilityNotActivatable => "Reactions fire on their own.".into(),
+        GameError::WrongHero => "That card belongs to a different hero.".into(),
+        GameError::NeedsSupport => "Only a hero in the support zone can do that.".into(),
+        GameError::AwaitingResponse => "Waiting for the defender to respond.".into(),
+        GameError::NoPendingAttack => "That card answers an attack; there is none.".into(),
+        GameError::CannotTaunt => "That hero can't taunt this attack.".into(),
+        GameError::Unblockable => "That attack can't be blocked.".into(),
+        GameError::NothingToDraw => "There is nothing left to draw.".into(),
         other => other.to_string(),
     }
 }
@@ -1729,14 +2323,6 @@ fn role_class(role: Role) -> &'static str {
         Role::Attacker => "role-attacker",
         Role::Defender => "role-defender",
         Role::Support => "role-support",
-    }
-}
-
-fn role_order(role: Role) -> u8 {
-    match role {
-        Role::Attacker => 0,
-        Role::Defender => 1,
-        Role::Support => 2,
     }
 }
 

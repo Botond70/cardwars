@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
+use rand::Rng;
 use rand::seq::SliceRandom;
 use serde::Deserialize;
 
@@ -15,8 +16,17 @@ pub type PlayerId = usize;
 pub type HeroId = u32;
 pub type CardId = u32;
 
+/// Heroes per zone. The frontline is also this many numbered slots, which
+/// decides who stands next to whom for taunts and multi-target attacks.
 pub const ZONE_CAPACITY: usize = 5;
 pub const MIXED_DECK_SIZE: usize = 40;
+/// Supply paid to draw from the hero deck instead of the mixed deck at the
+/// end of a turn.
+pub const HERO_DRAW_COST: u16 = 3;
+/// A player may keep the field empty on purpose for this many of their own
+/// turns. After that, ending the main phase with no hero on the field
+/// deploys the commander.
+pub const COMMANDER_GRACE_TURNS: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,6 +50,69 @@ pub enum HeroStatus {
     Purged,
 }
 
+/// The taunt arrow printed on a defender card: which neighbour's attacks
+/// the defender may pull onto itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TauntDirection {
+    Left,
+    Right,
+    Both,
+}
+
+impl TauntDirection {
+    pub const fn covers_left(self) -> bool {
+        matches!(self, Self::Left | Self::Both)
+    }
+    pub const fn covers_right(self) -> bool {
+        matches!(self, Self::Right | Self::Both)
+    }
+}
+
+/// Passive hero abilities the engine enforces. Card text that has no trait
+/// yet lives in [`HeroDefinition::passive`] for players to apply by hand.
+/// Traits only work while the hero is active (a downed hero's abilities
+/// switch off).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HeroTrait {
+    /// Its attacks can't be dodged or blocked.
+    Unavoidable,
+    /// It may attack support-zone heroes while the enemy frontline is held.
+    ReachesSupport,
+    /// While it stands active on the frontline, enemies may only attack it.
+    Guardian,
+    /// Commander: its player gains supply for every enemy hero they send to
+    /// the Purgatórium.
+    KillBounty { supply: u8 },
+    /// Each of its owner's preparation phases, every friendly hero regains
+    /// this much genome.
+    GenomeAura { amount: u8 },
+    /// Permanently grows each time its attack downs or purges a hero.
+    GrowthOnKill {
+        #[serde(default)]
+        attack: i8,
+        #[serde(default)]
+        defense: i8,
+    },
+    /// Friendly heroes of the race (itself included) gain attack.
+    RaceAttackAura { race: String, amount: i8 },
+    /// Extra defense while it is the only hero on its frontline.
+    AloneDefense { amount: i8 },
+    /// Extra attack while any of the named heroes is on its side.
+    WithAlliesAttack { names: Vec<String>, amount: i8 },
+    /// Per enemy frontline hero, once there are at least `min` of them.
+    PerEnemyFrontline {
+        #[serde(default)]
+        attack: i8,
+        #[serde(default)]
+        defense: i8,
+        min: u8,
+    },
+    /// When it enters play, these special heroes enter with it.
+    SummonWith { heroes: Vec<HeroId> },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct HeroDefinition {
     pub id: HeroId,
@@ -54,6 +127,20 @@ pub struct HeroDefinition {
     /// Ability ids from `abilities.yaml`.
     #[serde(default)]
     pub abilities: Vec<String>,
+    #[serde(default)]
+    pub race: String,
+    #[serde(default)]
+    pub class: String,
+    #[serde(default)]
+    pub rank: String,
+    /// The taunt arrow; only matters while the hero is a defender.
+    #[serde(default)]
+    pub taunt: Option<TauntDirection>,
+    #[serde(default)]
+    pub traits: Vec<HeroTrait>,
+    /// Passive ability text as printed on the card.
+    #[serde(default)]
+    pub passive: String,
 }
 
 impl HeroDefinition {
@@ -69,6 +156,12 @@ impl HeroDefinition {
             upkeep_cost: 0,
             supply_production: 0,
             abilities: Vec::new(),
+            race: String::new(),
+            class: String::new(),
+            rank: String::new(),
+            taunt: None,
+            traits: Vec::new(),
+            passive: String::new(),
         }
     }
 
@@ -85,25 +178,148 @@ impl HeroDefinition {
         self.supply_production = production;
         self
     }
+
+    pub fn has_trait(&self, wanted: impl Fn(&HeroTrait) -> bool) -> bool {
+        self.traits.iter().any(wanted)
+    }
+
+    pub fn is_unavoidable(&self) -> bool {
+        self.has_trait(|t| matches!(t, HeroTrait::Unavoidable))
+    }
+
+    fn first_frontline_role(&self) -> Option<Role> {
+        self.roles.iter().copied().find(|role| role.is_frontline())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AbilityEffect {
-    Attack { power: u8 },
-    RestoreGenome { amount: u8 },
-    GenerateSupply { amount: u8 },
+    /// A genome attack: the source hero attacks with `power` extra strength.
+    Attack {
+        power: u8,
+        /// May target support-zone heroes even while the frontline is held.
+        #[serde(default)]
+        reaches_support: bool,
+        /// Can't be dodged or blocked.
+        #[serde(default)]
+        unblockable: bool,
+        /// Also hits this many frontline heroes nearest the target.
+        #[serde(default)]
+        extra_targets: u8,
+        /// Hits every enemy hero, support zone included.
+        #[serde(default)]
+        all_targets: bool,
+        /// A hero this downs goes straight to the Purgatórium.
+        #[serde(default)]
+        purge: bool,
+        /// The source hero's equipment is discarded afterwards.
+        #[serde(default)]
+        discard_equipment: bool,
+    },
+    RestoreGenome {
+        amount: u8,
+    },
+    GenerateSupply {
+        amount: u8,
+    },
+    /// Stands a downed friendly hero back up. Only a support-zone hero can
+    /// be the source.
     RecoverHero,
-    SummonSpecial { hero: HeroId, role: Role },
+    SummonSpecial {
+        hero: HeroId,
+        role: Role,
+    },
+    /// Reaction: cancels the attack being declared. `self_only` limits it to
+    /// attacks on the source hero.
+    Block {
+        #[serde(default)]
+        self_only: bool,
+    },
+    /// The target (and `extra_targets` neighbours) can't attack through
+    /// their owner's next turn, or for the rest of the game.
+    Disable {
+        #[serde(default)]
+        permanent: bool,
+        #[serde(default)]
+        extra_targets: u8,
+    },
+    /// Knocks an enemy hero down for good: it can never be recovered.
+    Seal,
+    /// The source hero gains stats until the end of the turn.
+    Buff {
+        #[serde(default)]
+        attack: i8,
+        #[serde(default)]
+        defense: i8,
+    },
+    /// Returns the most recently fallen hero from the Purgatórium to the
+    /// hero hand.
+    ResurrectHero,
+    /// No automated effect; the players resolve the card text themselves.
+    Manual,
+}
+
+impl AbilityEffect {
+    /// A plain genome attack with no extras.
+    pub fn attack(power: u8) -> Self {
+        Self::Attack {
+            power,
+            reaches_support: false,
+            unblockable: false,
+            extra_targets: 0,
+            all_targets: false,
+            purge: false,
+            discard_equipment: false,
+        }
+    }
+
+    /// Played by the defending player in answer to an attack.
+    pub fn is_reaction(&self) -> bool {
+        matches!(self, Self::Block { .. })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ItemEffect {
-    DrawCards { amount: u8 },
-    RestoreGenome { amount: u8 },
-    GenerateSupply { amount: u8 },
+    DrawCards {
+        amount: u8,
+    },
+    RestoreGenome {
+        amount: u8,
+    },
+    GenerateSupply {
+        amount: u8,
+    },
     RecoverHero,
+    /// Friendly heroes of a class gain stats until the end of the turn.
+    BuffClass {
+        class: String,
+        #[serde(default)]
+        attack: i8,
+        #[serde(default)]
+        defense: i8,
+    },
+    /// Nobody may attack for the rest of the turn.
+    LockAttacks,
+    /// `zones` adjacent frontline slots, starting at the target hero, can't
+    /// be attacked for the rest of the turn.
+    Protect {
+        zones: u8,
+    },
+    /// Pay supply to take a hero from the hero deck into the hand.
+    SearchHero {
+        cost: u8,
+    },
+    /// If the opponent has at least `margin` more frontline heroes, pay
+    /// supply to put a hero from the hero deck straight onto the frontline.
+    Reinforce {
+        cost: u8,
+        margin: u8,
+    },
+    /// No automated effect; the players resolve the card text themselves.
+    Manual,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,21 +327,42 @@ pub enum MixedCardKind {
     Ability {
         genome_cost: u8,
         effect: AbilityEffect,
+        /// Heroes that may use the card; empty means any hero.
+        heroes: Vec<HeroId>,
     },
     Item {
         effect: ItemEffect,
+        /// Also playable in answer to an opponent's attack.
+        reaction: bool,
     },
     Equipment {
         attack_bonus: i8,
         defense_bonus: i8,
+        /// Heroes that may wear it; empty means any hero.
+        heroes: Vec<HeroId>,
     },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MixedCard {
+    /// Unique within its owner's cards, so copies can be told apart.
     pub id: CardId,
+    /// The catalog entry this card is a copy of.
+    pub catalog_id: CardId,
     pub name: String,
+    /// Card text as printed.
+    pub text: String,
     pub kind: MixedCardKind,
+}
+
+impl MixedCard {
+    pub fn is_reaction(&self) -> bool {
+        match &self.kind {
+            MixedCardKind::Ability { effect, .. } => effect.is_reaction(),
+            MixedCardKind::Item { reaction, .. } => *reaction,
+            MixedCardKind::Equipment { .. } => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -154,23 +391,35 @@ struct CardCatalogFile {
 struct AbilityCardFile {
     id: CardId,
     name: String,
+    #[serde(default)]
+    text: String,
     genome_cost: u8,
     effect: AbilityEffect,
+    #[serde(default)]
+    heroes: Vec<HeroId>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ItemCardFile {
     id: CardId,
     name: String,
+    #[serde(default)]
+    text: String,
     effect: ItemEffect,
+    #[serde(default)]
+    reaction: bool,
 }
 
 #[derive(Debug, Deserialize)]
 struct EquipmentCardFile {
     id: CardId,
     name: String,
+    #[serde(default)]
+    text: String,
     attack_bonus: i8,
     defense_bonus: i8,
+    #[serde(default)]
+    heroes: Vec<HeroId>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -184,20 +433,28 @@ struct PlayerDeckFile {
     hero_ids: Vec<HeroId>,
     #[serde(default)]
     special_hero_ids: Vec<HeroId>,
+    /// Repeat an id to put several copies in the deck.
     card_ids: Vec<CardId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameConfig {
     pub starting_supply: u16,
+    /// Mixed-deck cards in the opening hand.
     pub starting_hand_size: usize,
+    /// Hero-deck cards in the opening hand.
+    pub starting_hero_hand: usize,
+    /// Who takes the first turn; `None` rolls dice for it.
+    pub first_player: Option<PlayerId>,
 }
 
 impl Default for GameConfig {
     fn default() -> Self {
         Self {
             starting_supply: 10,
-            starting_hand_size: 0,
+            starting_hand_size: 4,
+            starting_hero_hand: 3,
+            first_player: None,
         }
     }
 }
@@ -211,8 +468,21 @@ pub enum Phase {
     GameOver,
 }
 
+/// Which deck the end-of-turn draw comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawSource {
+    Mixed,
+    /// Costs [`HERO_DRAW_COST`] supply.
+    Hero,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GameEvent {
+    /// Opening dice (reroll on a tie); the higher roll goes first.
+    DiceRolled {
+        rolls: [u8; 2],
+        first: PlayerId,
+    },
     TurnStarted {
         player: PlayerId,
         turn: u32,
@@ -228,6 +498,24 @@ pub enum GameEvent {
         hero: HeroId,
         role: Role,
     },
+    /// An attack was announced; the defender may now respond.
+    AttackDeclared {
+        player: PlayerId,
+        attacker: HeroId,
+        target: HeroId,
+    },
+    /// A defender pulled an attack aimed at `from` onto itself.
+    Taunted {
+        player: PlayerId,
+        hero: HeroId,
+        from: HeroId,
+    },
+    /// A declared attack was called off by a response.
+    AttackCancelled {
+        player: PlayerId,
+        target: HeroId,
+    },
+    /// An attack hit; `strength` is compared to the target's defense.
     Attack {
         player: PlayerId,
         attacker: HeroId,
@@ -246,6 +534,11 @@ pub enum GameEvent {
         player: PlayerId,
         hero: HeroId,
     },
+    /// A hero came back from the Purgatórium into the hero hand.
+    HeroReturned {
+        player: PlayerId,
+        hero: HeroId,
+    },
     SupplyShortage {
         player: PlayerId,
         hero: HeroId,
@@ -258,6 +551,10 @@ pub enum GameEvent {
     CardDrawn {
         player: PlayerId,
         card: CardId,
+    },
+    HeroDrawn {
+        player: PlayerId,
+        hero: HeroId,
     },
     CommanderDeployed {
         player: PlayerId,
@@ -292,6 +589,8 @@ pub enum GameError {
     UnknownCard(CardId),
     InvalidRole,
     ZoneFull(Role),
+    /// That frontline slot doesn't exist or is taken.
+    InvalidSlot,
     InsufficientSupply,
     InsufficientGenome,
     HeroUnavailable,
@@ -299,11 +598,24 @@ pub enum GameError {
     InvalidTarget,
     InvalidCardType,
     AlreadyChangedRole,
+    /// The hero already acted this turn, or used its turn to change role.
+    HeroActed,
     CommanderNotDeployable,
     UnknownAbility(String),
     AbilityAlreadyUsed,
     /// Reactions fire on their own and can't be used directly.
     AbilityNotActivatable,
+    /// The card belongs to a different hero.
+    WrongHero,
+    /// Only a support-zone hero can do that.
+    NeedsSupport,
+    /// An attack is waiting for the defender's response.
+    AwaitingResponse,
+    NoPendingAttack,
+    CannotTaunt,
+    /// The attack can't be dodged or blocked.
+    Unblockable,
+    NothingToDraw,
 }
 
 impl fmt::Display for GameError {
@@ -327,11 +639,24 @@ struct HeroInstance {
     role: Role,
     status: HeroStatus,
     genome: u8,
+    /// Frontline slot (0 = leftmost). Ignored in the support zone.
+    slot: usize,
     summoned_turn: Option<u32>,
     attacked: bool,
     genome_attack_used: bool,
     equipment_changed: bool,
+    /// Changing role spends the hero for the turn.
     role_changed: bool,
+    /// Attacked or used an ability this turn; it can no longer change role.
+    acted: bool,
+    /// Taunted since its owner's last preparation.
+    taunted: bool,
+    /// Knocked down for good; it can't be recovered.
+    sealed: bool,
+    /// Can't attack through this turn number.
+    disabled_until: Option<u32>,
+    /// Can't be attacked during this turn number.
+    protected_turn: Option<u32>,
     shortage_stage: u8,
     halved_by_shortage: bool,
     equipment: Option<EquipmentState>,
@@ -343,24 +668,34 @@ struct HeroInstance {
 }
 
 impl HeroInstance {
-    fn new(definition: HeroDefinition, role: Role, turn: u32) -> Self {
+    fn new(definition: HeroDefinition, role: Role, slot: usize, turn: u32) -> Self {
         let genome = definition.genome;
         Self {
             definition,
             role,
             status: HeroStatus::Active,
             genome,
+            slot,
             summoned_turn: Some(turn),
             attacked: false,
             genome_attack_used: false,
             equipment_changed: false,
             role_changed: false,
+            acted: false,
+            taunted: false,
+            sealed: false,
+            disabled_until: None,
+            protected_turn: None,
             shortage_stage: 0,
             halved_by_shortage: false,
             equipment: None,
             modifiers: Vec::new(),
             used_abilities: Vec::new(),
         }
+    }
+
+    fn id(&self) -> HeroId {
+        self.definition.id
     }
 
     fn modifier(&self, stat: Stat) -> i16 {
@@ -371,6 +706,8 @@ impl HeroInstance {
             .sum()
     }
 
+    /// Attack from the card, modifiers, equipment and shortage. Traits that
+    /// depend on the rest of the table are added by [`Game::attack_of`].
     fn attack(&self) -> u16 {
         if self.status != HeroStatus::Active {
             return 0;
@@ -399,6 +736,13 @@ impl HeroInstance {
         value.max(0) as u16
     }
 
+    fn is_down(&self) -> bool {
+        matches!(
+            self.status,
+            HeroStatus::Down | HeroStatus::DownUntilPreparation
+        )
+    }
+
     fn can_attack(&self, turn: u32) -> bool {
         self.status == HeroStatus::Active
             && self.role.is_frontline()
@@ -406,15 +750,20 @@ impl HeroInstance {
             && !self.attacked
             && !self.genome_attack_used
             && !self.equipment_changed
+            && !self.role_changed
+            && self.disabled_until.is_none_or(|last| last < turn)
     }
 }
 
 #[derive(Debug, Clone)]
 struct Player {
-    hero_reserve: HashMap<HeroId, HeroDefinition>,
+    /// Shuffled; the last element is the top card.
+    hero_deck: Vec<HeroDefinition>,
+    hero_hand: Vec<HeroDefinition>,
     special_reserve: HashMap<HeroId, HeroDefinition>,
     commander_id: HeroId,
-    commander_deployed: bool,
+    /// The commander while it waits off the field.
+    commander: Option<HeroDefinition>,
     mixed_deck: VecDeque<MixedCard>,
     hand: Vec<MixedCard>,
     discard: Vec<MixedCard>,
@@ -423,32 +772,51 @@ struct Player {
     /// occupy field slots.
     purgatory: Vec<HeroDefinition>,
     supply: u16,
+    /// Own turns started so far, the current one included.
+    turns_taken: u32,
+    /// Upkeep couldn't be paid in full; the player must pick which heroes
+    /// go without before leaving the preparation phase.
+    upkeep_pending: bool,
+    /// Heroes picked to go without supply this preparation.
+    withheld: Vec<HeroId>,
 }
 
 impl Player {
-    fn new(mut setup: PlayerSetup, config: GameConfig) -> Result<Self, GameError> {
+    fn new(setup: PlayerSetup, config: GameConfig) -> Result<Self, GameError> {
         validate_setup(&setup)?;
-        setup.mixed_deck.shuffle(&mut rand::rng());
+        let mut rng = rand::rng();
+        let PlayerSetup {
+            heroes,
+            special_heroes,
+            mut mixed_deck,
+            commander,
+        } = setup;
+        mixed_deck.shuffle(&mut rng);
+        let (commanders, mut hero_deck): (Vec<_>, Vec<_>) =
+            heroes.into_iter().partition(|hero| hero.id == commander);
+        hero_deck.shuffle(&mut rng);
         let mut player = Self {
-            hero_reserve: setup
-                .heroes
+            hero_deck,
+            hero_hand: Vec::new(),
+            special_reserve: special_heroes
                 .into_iter()
                 .map(|hero| (hero.id, hero))
                 .collect(),
-            special_reserve: setup
-                .special_heroes
-                .into_iter()
-                .map(|hero| (hero.id, hero))
-                .collect(),
-            commander_id: setup.commander,
-            commander_deployed: false,
-            mixed_deck: setup.mixed_deck.into(),
+            commander_id: commander,
+            commander: commanders.into_iter().next(),
+            mixed_deck: mixed_deck.into(),
             hand: Vec::new(),
             discard: Vec::new(),
             purgatory: Vec::new(),
             field: Vec::new(),
             supply: config.starting_supply,
+            turns_taken: 0,
+            upkeep_pending: false,
+            withheld: Vec::new(),
         };
+        for _ in 0..config.starting_hero_hand {
+            player.draw_hero();
+        }
         for _ in 0..config.starting_hand_size {
             player.draw_one();
         }
@@ -462,12 +830,19 @@ impl Player {
         Some(id)
     }
 
+    fn draw_hero(&mut self) -> Option<HeroId> {
+        let hero = self.hero_deck.pop()?;
+        let id = hero.id;
+        self.hero_hand.push(hero);
+        Some(id)
+    }
+
     fn hero(&self, id: HeroId) -> Option<&HeroInstance> {
-        self.field.iter().find(|hero| hero.definition.id == id)
+        self.field.iter().find(|hero| hero.id() == id)
     }
 
     fn hero_mut(&mut self, id: HeroId) -> Option<&mut HeroInstance> {
-        self.field.iter_mut().find(|hero| hero.definition.id == id)
+        self.field.iter_mut().find(|hero| hero.id() == id)
     }
 
     fn zone_len(&self, role: Role) -> usize {
@@ -476,6 +851,143 @@ impl Player {
             .filter(|hero| hero.role.is_frontline() == role.is_frontline())
             .count()
     }
+
+    fn frontline(&self) -> impl Iterator<Item = &HeroInstance> {
+        self.field.iter().filter(|hero| hero.role.is_frontline())
+    }
+
+    fn frontline_count(&self) -> usize {
+        self.frontline().count()
+    }
+
+    fn slot_free(&self, slot: usize) -> bool {
+        slot < ZONE_CAPACITY && !self.frontline().any(|hero| hero.slot == slot)
+    }
+
+    fn free_slot(&self) -> Option<usize> {
+        (0..ZONE_CAPACITY).find(|&slot| self.slot_free(slot))
+    }
+
+    /// The requested frontline slot, or the leftmost free one.
+    fn pick_slot(&self, wanted: Option<usize>) -> Result<usize, GameError> {
+        match wanted {
+            Some(slot) if self.slot_free(slot) => Ok(slot),
+            Some(_) => Err(GameError::InvalidSlot),
+            None => self.free_slot().ok_or(GameError::ZoneFull(Role::Attacker)),
+        }
+    }
+
+    fn can_summon_any(&self) -> bool {
+        self.hero_hand.iter().any(|hero| {
+            hero.roles.iter().any(|role| {
+                self.zone_len(*role) < ZONE_CAPACITY
+                    && (!role.is_frontline() || self.supply >= hero.summon_cost as u16)
+            })
+        })
+    }
+
+    /// Upkeep owed by frontline heroes not in `withheld`.
+    fn upkeep_cost(&self, withheld: &[HeroId]) -> u16 {
+        self.frontline()
+            .filter(|hero| hero.status != HeroStatus::Purged && !withheld.contains(&hero.id()))
+            .map(|hero| hero.definition.upkeep_cost as u16)
+            .sum()
+    }
+
+    /// The commander's definition while its abilities work: off the field,
+    /// or on it and active.
+    fn commander_abilities(&self) -> Option<&HeroDefinition> {
+        self.commander.as_ref().or_else(|| {
+            self.hero(self.commander_id)
+                .filter(|hero| hero.status == HeroStatus::Active)
+                .map(|hero| &hero.definition)
+        })
+    }
+}
+
+/// An attack the defender may still answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct AttackSpec {
+    bonus: u8,
+    reaches_support: bool,
+    unblockable: bool,
+    extra_targets: u8,
+    all_targets: bool,
+    purge: bool,
+    discard_equipment: bool,
+}
+
+impl AttackSpec {
+    fn from_effect(effect: &AbilityEffect) -> Option<Self> {
+        match *effect {
+            AbilityEffect::Attack {
+                power,
+                reaches_support,
+                unblockable,
+                extra_targets,
+                all_targets,
+                purge,
+                discard_equipment,
+            } => Some(Self {
+                bonus: power,
+                reaches_support,
+                unblockable,
+                extra_targets,
+                all_targets,
+                purge,
+                discard_equipment,
+            }),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PendingAttack {
+    player: PlayerId,
+    attacker: HeroId,
+    target: HeroId,
+    spec: AttackSpec,
+    /// A defender already taunted this attack.
+    taunted: bool,
+}
+
+/// The attack waiting for the defender's response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttackView {
+    pub attacker_player: PlayerId,
+    pub defender: PlayerId,
+    pub attacker: HeroId,
+    pub target: HeroId,
+    pub strength: u16,
+    pub taunted: bool,
+    /// Can't be dodged or blocked.
+    pub unblockable: bool,
+}
+
+/// An upkeep the active player has to settle by choosing who goes without.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpkeepView {
+    /// Upkeep of every frontline hero.
+    pub due: u16,
+    pub supply: u16,
+    /// Heroes currently picked to go without.
+    pub withheld: Vec<HeroId>,
+    /// Upkeep still owed by the heroes not withheld.
+    pub owed: u16,
+}
+
+/// Per-hero markers for display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HeroFlags {
+    pub slot: Option<usize>,
+    pub taunt: Option<TauntDirection>,
+    pub taunt_used: bool,
+    /// Spent its turn changing role.
+    pub spent: bool,
+    pub disabled: bool,
+    pub sealed: bool,
+    pub protected: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -487,6 +999,10 @@ pub struct Game {
     winner: Option<PlayerId>,
     events: Vec<GameEvent>,
     hero_abilities: Arc<Catalog>,
+    pending_attack: Option<PendingAttack>,
+    /// Nobody may attack during this turn number.
+    attacks_locked_turn: Option<u32>,
+    opening_roll: [u8; 2],
 }
 
 impl Game {
@@ -532,10 +1048,13 @@ impl Game {
                 &mut cards_by_id,
                 MixedCard {
                     id: card.id,
+                    catalog_id: card.id,
                     name: card.name,
+                    text: card.text,
                     kind: MixedCardKind::Ability {
                         genome_cost: card.genome_cost,
                         effect: card.effect,
+                        heroes: card.heroes,
                     },
                 },
             )?;
@@ -545,9 +1064,12 @@ impl Game {
                 &mut cards_by_id,
                 MixedCard {
                     id: card.id,
+                    catalog_id: card.id,
                     name: card.name,
+                    text: card.text,
                     kind: MixedCardKind::Item {
                         effect: card.effect,
+                        reaction: card.reaction,
                     },
                 },
             )?;
@@ -557,10 +1079,13 @@ impl Game {
                 &mut cards_by_id,
                 MixedCard {
                     id: card.id,
+                    catalog_id: card.id,
                     name: card.name,
+                    text: card.text,
                     kind: MixedCardKind::Equipment {
                         attack_bonus: card.attack_bonus,
                         defense_bonus: card.defense_bonus,
+                        heroes: card.heroes,
                     },
                 },
             )?;
@@ -588,15 +1113,37 @@ impl Game {
     }
 
     pub fn new(setups: [PlayerSetup; 2], config: GameConfig) -> Result<Self, GameError> {
-        let [first, second] = setups;
+        let [first_setup, second_setup] = setups;
+        let players = [
+            Player::new(first_setup, config)?,
+            Player::new(second_setup, config)?,
+        ];
+        let (opening_roll, first) = match config.first_player {
+            Some(player) => ([0, 0], player.min(1)),
+            None => roll_for_first_player(),
+        };
+        let mut events = Vec::new();
+        if config.first_player.is_none() {
+            events.push(GameEvent::DiceRolled {
+                rolls: opening_roll,
+                first,
+            });
+        }
+        events.push(GameEvent::TurnStarted {
+            player: first,
+            turn: 1,
+        });
         let mut game = Self {
-            players: [Player::new(first, config)?, Player::new(second, config)?],
-            active_player: 0,
+            players,
+            active_player: first,
             phase: Phase::Preparation,
             turn: 1,
             winner: None,
-            events: vec![GameEvent::TurnStarted { player: 0, turn: 1 }],
+            events,
             hero_abilities: Arc::default(),
+            pending_attack: None,
+            attacks_locked_turn: None,
+            opening_roll,
         };
         game.prepare_active_player();
         Ok(game)
@@ -608,6 +1155,12 @@ impl Game {
     pub fn active_player(&self) -> PlayerId {
         self.active_player
     }
+    /// Who has to act now: the defender while an attack awaits a response,
+    /// otherwise the active player.
+    pub fn acting_player(&self) -> PlayerId {
+        self.pending_attack
+            .map_or(self.active_player, |attack| 1 - attack.player)
+    }
     pub fn turn(&self) -> u32 {
         self.turn
     }
@@ -616,6 +1169,11 @@ impl Game {
     }
     pub fn events(&self) -> &[GameEvent] {
         &self.events
+    }
+    /// The opening dice, `[player 1, player 2]`; zeros if the first player
+    /// was fixed by the config.
+    pub fn opening_roll(&self) -> [u8; 2] {
+        self.opening_roll
     }
     pub fn supply(&self, player: PlayerId) -> Option<u16> {
         self.players.get(player).map(|p| p.supply)
@@ -631,31 +1189,42 @@ impl Game {
     pub fn deck_size(&self, player: PlayerId) -> Option<usize> {
         self.players.get(player).map(|p| p.mixed_deck.len())
     }
+    pub fn hero_deck_size(&self, player: PlayerId) -> Option<usize> {
+        self.players.get(player).map(|p| p.hero_deck.len())
+    }
+    pub fn turns_taken(&self, player: PlayerId) -> Option<u32> {
+        self.players.get(player).map(|p| p.turns_taken)
+    }
     pub fn commander_id(&self, player: PlayerId) -> Option<HeroId> {
         self.players.get(player).map(|p| p.commander_id)
     }
-    pub fn hero_definition(&self, player: PlayerId, hero: HeroId) -> Option<HeroDefinition> {
-        let player = self.players.get(player)?;
-        player
-            .hero(hero)
-            .map(|instance| instance.definition.clone())
-            .or_else(|| player.hero_reserve.get(&hero).cloned())
-            .or_else(|| player.special_reserve.get(&hero).cloned())
-    }
-    pub fn hero_reserve(&self, player: PlayerId) -> Option<Vec<HeroDefinition>> {
-        self.players.get(player).map(|state| {
-            state
-                .hero_reserve
-                .values()
-                .filter(|hero| hero.id != state.commander_id)
-                .cloned()
-                .collect()
-        })
-    }
-    pub fn special_hero_reserve(&self, player: PlayerId) -> Option<Vec<HeroDefinition>> {
+    pub fn commander_deployed(&self, player: PlayerId) -> bool {
         self.players
             .get(player)
-            .map(|state| state.special_reserve.values().cloned().collect())
+            .is_some_and(|p| p.commander.is_none())
+    }
+    pub fn hero_definition(&self, player: PlayerId, hero: HeroId) -> Option<HeroDefinition> {
+        let state = self.players.get(player)?;
+        state
+            .hero(hero)
+            .map(|instance| &instance.definition)
+            .or_else(|| state.hero_hand.iter().find(|h| h.id == hero))
+            .or_else(|| state.hero_deck.iter().find(|h| h.id == hero))
+            .or_else(|| state.commander.as_ref().filter(|h| h.id == hero))
+            .or_else(|| state.special_reserve.get(&hero))
+            .or_else(|| state.purgatory.iter().find(|h| h.id == hero))
+            .cloned()
+    }
+    /// Heroes in the player's hand, ready to summon.
+    pub fn hero_hand(&self, player: PlayerId) -> Option<Vec<HeroDefinition>> {
+        self.players.get(player).map(|state| state.hero_hand.clone())
+    }
+    pub fn special_hero_reserve(&self, player: PlayerId) -> Option<Vec<HeroDefinition>> {
+        self.players.get(player).map(|state| {
+            let mut heroes: Vec<_> = state.special_reserve.values().cloned().collect();
+            heroes.sort_by_key(|hero| hero.id);
+            heroes
+        })
     }
     /// Heroes in the player's Purgatórium, in the order they arrived.
     pub fn purgatory(&self, player: PlayerId) -> Option<Vec<HeroDefinition>> {
@@ -679,107 +1248,209 @@ impl Game {
     pub fn hero_genome(&self, player: PlayerId, hero: HeroId) -> Option<u8> {
         self.players.get(player)?.hero(hero).map(|h| h.genome)
     }
+    /// Frontline slot of a hero on the frontline.
+    pub fn hero_slot(&self, player: PlayerId, hero: HeroId) -> Option<usize> {
+        let hero = self.players.get(player)?.hero(hero)?;
+        hero.role.is_frontline().then_some(hero.slot)
+    }
+    pub fn hero_flags(&self, player: PlayerId, hero: HeroId) -> Option<HeroFlags> {
+        let hero = self.players.get(player)?.hero(hero)?;
+        Some(HeroFlags {
+            slot: hero.role.is_frontline().then_some(hero.slot),
+            taunt: hero.definition.taunt,
+            taunt_used: hero.taunted,
+            spent: hero.role_changed,
+            disabled: hero.disabled_until.is_some_and(|last| last >= self.turn),
+            sealed: hero.sealed,
+            protected: hero.protected_turn == Some(self.turn),
+        })
+    }
     pub fn field(&self, player: PlayerId) -> Option<Vec<(HeroId, Role, HeroStatus)>> {
         Some(
             self.players
                 .get(player)?
                 .field
                 .iter()
-                .map(|h| (h.definition.id, h.role, h.status))
+                .map(|h| (h.id(), h.role, h.status))
                 .collect(),
         )
+    }
+    pub fn attacks_locked(&self) -> bool {
+        self.attacks_locked_turn == Some(self.turn)
+    }
+
+    /// The attack waiting for the defender's answer, if any.
+    pub fn pending_attack(&self) -> Option<AttackView> {
+        let attack = self.pending_attack?;
+        let attacker = self.players[attack.player].hero(attack.attacker)?;
+        Some(AttackView {
+            attacker_player: attack.player,
+            defender: 1 - attack.player,
+            attacker: attack.attacker,
+            target: attack.target,
+            strength: self.attack_of(attack.player, attacker) + attack.spec.bonus as u16,
+            taunted: attack.taunted,
+            unblockable: attack.spec.unblockable || attacker.definition.is_unavoidable(),
+        })
+    }
+
+    /// The upkeep the player must settle before leaving the preparation
+    /// phase, if supply ran short.
+    pub fn upkeep(&self, player: PlayerId) -> Option<UpkeepView> {
+        let state = self.players.get(player)?;
+        state.upkeep_pending.then(|| UpkeepView {
+            due: state.upkeep_cost(&[]),
+            supply: state.supply,
+            withheld: state.withheld.clone(),
+            owed: state.upkeep_cost(&state.withheld),
+        })
+    }
+
+    pub fn can_draw_hero(&self, player: PlayerId) -> bool {
+        self.players
+            .get(player)
+            .is_some_and(|state| !state.hero_deck.is_empty() && state.supply >= HERO_DRAW_COST)
     }
 
     pub fn advance_phase(&mut self) -> Result<(), GameError> {
         self.ensure_running()?;
+        if self.pending_attack.is_some() {
+            return Err(GameError::AwaitingResponse);
+        }
         match self.phase {
             Phase::Preparation => {
+                self.settle_upkeep()?;
+                if self.phase == Phase::GameOver {
+                    return Ok(());
+                }
                 self.set_phase(Phase::Main);
-                self.auto_deploy_commander();
+                self.auto_deploy_commander(false);
             }
-            Phase::Main => self.set_phase(Phase::Combat),
+            Phase::Main => {
+                self.set_phase(Phase::Combat);
+                self.auto_deploy_commander(true);
+            }
             Phase::Combat => {
                 self.set_phase(Phase::End);
-                self.auto_deploy_commander();
+                self.auto_deploy_commander(true);
             }
-            Phase::End => {
-                let ending = self.turn;
-                for hero in self.players.iter_mut().flat_map(|p| p.field.iter_mut()) {
-                    hero.modifiers
-                        .retain(|(_, _, last_turn)| last_turn.is_none_or(|last| last > ending));
-                }
-                let player = self.active_player;
-                if let Some(card) = self.players[player].draw_one() {
-                    self.events.push(GameEvent::CardDrawn { player, card });
-                }
-                self.active_player = 1 - self.active_player;
-                self.turn += 1;
-                self.phase = Phase::Preparation;
-                self.events.push(GameEvent::TurnStarted {
-                    player: self.active_player,
-                    turn: self.turn,
-                });
-                self.events
-                    .push(GameEvent::PhaseChanged(Phase::Preparation));
-                self.prepare_active_player();
-            }
+            Phase::End => self.end_turn(self.active_player, DrawSource::Mixed)?,
             Phase::GameOver => return Err(GameError::GameFinished),
         }
         Ok(())
     }
 
+    /// Ends the turn with the end-phase draw from the chosen deck.
+    pub fn end_turn(&mut self, player: PlayerId, draw: DrawSource) -> Result<(), GameError> {
+        self.ensure_action(player, &[Phase::End])?;
+        match draw {
+            DrawSource::Mixed => {
+                if let Some(card) = self.players[player].draw_one() {
+                    self.events.push(GameEvent::CardDrawn { player, card });
+                }
+            }
+            DrawSource::Hero => {
+                let state = &mut self.players[player];
+                if state.hero_deck.is_empty() {
+                    return Err(GameError::NothingToDraw);
+                }
+                if state.supply < HERO_DRAW_COST {
+                    return Err(GameError::InsufficientSupply);
+                }
+                state.supply -= HERO_DRAW_COST;
+                let hero = state.draw_hero().expect("hero deck was checked");
+                self.events.push(GameEvent::HeroDrawn { player, hero });
+            }
+        }
+        self.start_next_turn();
+        Ok(())
+    }
+
+    fn start_next_turn(&mut self) {
+        let ending = self.turn;
+        for hero in self.players.iter_mut().flat_map(|p| p.field.iter_mut()) {
+            hero.modifiers
+                .retain(|(_, _, last_turn)| last_turn.is_none_or(|last| last > ending));
+        }
+        self.active_player = 1 - self.active_player;
+        self.turn += 1;
+        self.phase = Phase::Preparation;
+        self.events.push(GameEvent::TurnStarted {
+            player: self.active_player,
+            turn: self.turn,
+        });
+        self.events
+            .push(GameEvent::PhaseChanged(Phase::Preparation));
+        self.prepare_active_player();
+    }
+
+    /// Summons a hero from the hand. Frontline heroes go to `slot`, or the
+    /// leftmost free slot.
     pub fn summon_hero(
         &mut self,
         player: PlayerId,
         hero_id: HeroId,
         role: Role,
+        slot: Option<usize>,
     ) -> Result<(), GameError> {
         self.ensure_action(player, &[Phase::Main])?;
-        let player_state = &mut self.players[player];
-        if hero_id == player_state.commander_id {
+        let state = &self.players[player];
+        if hero_id == state.commander_id {
             return Err(GameError::CommanderNotDeployable);
         }
-        let definition = player_state
-            .hero_reserve
-            .get(&hero_id)
-            .cloned()
+        let index = state
+            .hero_hand
+            .iter()
+            .position(|hero| hero.id == hero_id)
             .ok_or(GameError::UnknownHero(hero_id))?;
+        let definition = &state.hero_hand[index];
         if !definition.roles.contains(&role) {
             return Err(GameError::InvalidRole);
         }
-        if player_state.zone_len(role) >= ZONE_CAPACITY {
+        if state.zone_len(role) >= ZONE_CAPACITY {
             return Err(GameError::ZoneFull(role));
         }
-        let cost = if role.is_frontline() {
-            definition.summon_cost
+        let slot = if role.is_frontline() {
+            state.pick_slot(slot)?
         } else {
             0
         };
-        if player_state.supply < cost as u16 {
+        let cost = if role.is_frontline() {
+            definition.summon_cost as u16
+        } else {
+            0
+        };
+        if state.supply < cost {
             return Err(GameError::InsufficientSupply);
         }
-        player_state.supply -= cost as u16;
-        player_state.hero_reserve.remove(&hero_id);
-        player_state
+        let state = &mut self.players[player];
+        state.supply -= cost;
+        let definition = state.hero_hand.remove(index);
+        state
             .field
-            .push(HeroInstance::new(definition, role, self.turn));
+            .push(HeroInstance::new(definition, role, slot, self.turn));
         self.events.push(GameEvent::HeroSummoned {
             player,
             hero: hero_id,
             role,
         });
+        self.summon_companions(player, hero_id);
         Ok(())
     }
 
+    /// Moves a hero to another role (and zone). This spends the hero: it
+    /// can't attack or use abilities for the rest of the turn, and a hero
+    /// that already acted can't change role.
     pub fn change_role(
         &mut self,
         player: PlayerId,
         hero_id: HeroId,
         role: Role,
+        slot: Option<usize>,
     ) -> Result<(), GameError> {
         self.ensure_action(player, &[Phase::Main])?;
-        let player_state = &mut self.players[player];
-        let hero = player_state
+        let state = &self.players[player];
+        let hero = state
             .hero(hero_id)
             .ok_or(GameError::UnknownHero(hero_id))?;
         if hero.status != HeroStatus::Active {
@@ -791,24 +1462,32 @@ impl Game {
         if hero.role_changed {
             return Err(GameError::AlreadyChangedRole);
         }
-        if hero.role.is_frontline() != role.is_frontline()
-            && player_state.zone_len(role) >= ZONE_CAPACITY
-        {
+        if hero.acted {
+            return Err(GameError::HeroActed);
+        }
+        let crossing = hero.role.is_frontline() != role.is_frontline();
+        if crossing && state.zone_len(role) >= ZONE_CAPACITY {
             return Err(GameError::ZoneFull(role));
         }
+        let new_slot = match (role.is_frontline(), crossing, slot) {
+            (false, _, _) => 0,
+            (true, true, wanted) => state.pick_slot(wanted)?,
+            (true, false, Some(wanted)) if wanted != hero.slot => state.pick_slot(Some(wanted))?,
+            (true, false, _) => hero.slot,
+        };
         let cost = if role.is_frontline() && !hero.role.is_frontline() {
             hero.definition.summon_cost as u16
         } else {
             0
         };
-        if player_state.supply < cost {
+        if state.supply < cost {
             return Err(GameError::InsufficientSupply);
         }
-        player_state.supply -= cost;
-        let hero = player_state
-            .hero_mut(hero_id)
-            .expect("hero was checked above");
+        let state = &mut self.players[player];
+        state.supply -= cost;
+        let hero = state.hero_mut(hero_id).expect("hero was checked above");
         hero.role = role;
+        hero.slot = new_slot;
         hero.role_changed = true;
         self.events.push(GameEvent::RoleChanged {
             player,
@@ -823,54 +1502,99 @@ impl Game {
         if !self.must_deploy_commander(player) {
             return Err(GameError::CommanderNotDeployable);
         }
-        self.place_commander(player)
-    }
-
-    fn place_commander(&mut self, player: PlayerId) -> Result<(), GameError> {
-        let player_state = &mut self.players[player];
-        let cost = player_state
-            .hero_reserve
-            .get(&player_state.commander_id)
-            .ok_or(GameError::CommanderNotDeployable)?
-            .summon_cost as u16;
-        if player_state.supply < cost {
-            return Err(GameError::InsufficientSupply);
-        }
-        let definition = player_state
-            .hero_reserve
-            .remove(&player_state.commander_id)
-            .expect("commander was checked above");
-        player_state.supply -= cost;
-        // Always the frontline (§12): its own frontline role if it has one.
-        let role = definition
-            .roles
-            .iter()
-            .copied()
-            .find(|role| role.is_frontline())
-            .unwrap_or(Role::Defender);
-        player_state
-            .field
-            .push(HeroInstance::new(definition, role, self.turn));
-        player_state.commander_deployed = true;
-        self.events.push(GameEvent::CommanderDeployed { player });
+        self.place_commander(player);
         Ok(())
     }
 
+    /// Puts the waiting commander on the frontline. Deployment is never
+    /// optional, so a lack of supply can't stop it: it takes what supply
+    /// there is, up to its cost.
+    fn place_commander(&mut self, player: PlayerId) {
+        let state = &mut self.players[player];
+        let Some(definition) = state.commander.take() else {
+            return;
+        };
+        let cost = (definition.summon_cost as u16).min(state.supply);
+        state.supply -= cost;
+        let role = definition.first_frontline_role().unwrap_or(Role::Defender);
+        let slot = state.free_slot().unwrap_or(0);
+        let id = definition.id;
+        state
+            .field
+            .push(HeroInstance::new(definition, role, slot, self.turn));
+        self.events.push(GameEvent::CommanderDeployed { player });
+        self.summon_companions(player, id);
+    }
+
+    /// Whether the player's field is empty and the commander has to come
+    /// out: nothing else can be summoned (rulebook §12), or the player has
+    /// had their grace turns.
     pub fn must_deploy_commander(&self, player: PlayerId) -> bool {
         let Some(state) = self.players.get(player) else {
             return false;
         };
-        if state.commander_deployed || !state.field.is_empty() {
-            return false;
+        state.commander.is_some()
+            && state.field.is_empty()
+            && (!state.can_summon_any() || state.turns_taken > COMMANDER_GRACE_TURNS)
+    }
+
+    /// `end_of_main`: the player had their chance to summon this turn.
+    fn auto_deploy_commander(&mut self, end_of_main: bool) {
+        let player = self.active_player;
+        let state = &self.players[player];
+        if self.phase == Phase::GameOver || state.commander.is_none() || !state.field.is_empty() {
+            return;
         }
-        let can_summon = state.hero_reserve.values().any(|hero| {
-            hero.id != state.commander_id
-                && hero.roles.iter().any(|role| {
-                    state.zone_len(*role) < ZONE_CAPACITY
-                        && (!role.is_frontline() || state.supply >= hero.summon_cost as u16)
+        if !state.can_summon_any() || (end_of_main && state.turns_taken > COMMANDER_GRACE_TURNS) {
+            self.place_commander(player);
+        }
+    }
+
+    /// Specials listed in a `summon_with` trait enter alongside the hero.
+    fn summon_companions(&mut self, player: PlayerId, hero_id: HeroId) {
+        let Some(companions) = self.players[player].hero(hero_id).map(|hero| {
+            hero.definition
+                .traits
+                .iter()
+                .filter_map(|t| match t {
+                    HeroTrait::SummonWith { heroes } => Some(heroes.clone()),
+                    _ => None,
                 })
-        });
-        !can_summon
+                .flatten()
+                .collect::<Vec<_>>()
+        }) else {
+            return;
+        };
+        for companion in companions {
+            let state = &mut self.players[player];
+            let Some(definition) = state.special_reserve.get(&companion) else {
+                continue;
+            };
+            let placement = match (definition.first_frontline_role(), state.free_slot()) {
+                (Some(role), Some(slot)) => Some((role, slot)),
+                _ if definition.roles.contains(&Role::Support)
+                    && state.zone_len(Role::Support) < ZONE_CAPACITY =>
+                {
+                    Some((Role::Support, 0))
+                }
+                _ => None,
+            };
+            let Some((role, slot)) = placement else {
+                continue;
+            };
+            let definition = state
+                .special_reserve
+                .remove(&companion)
+                .expect("companion was checked");
+            state
+                .field
+                .push(HeroInstance::new(definition, role, slot, self.turn));
+            self.events.push(GameEvent::HeroSummoned {
+                player,
+                hero: companion,
+                role,
+            });
+        }
     }
 
     pub fn attack(
@@ -880,7 +1604,454 @@ impl Game {
         target_id: HeroId,
     ) -> Result<(), GameError> {
         self.ensure_action(player, &[Phase::Combat])?;
-        self.resolve_attack(player, attacker_id, target_id, 0, false)
+        self.check_attack(player, attacker_id, target_id, false)?;
+        let hero = self.players[player]
+            .hero_mut(attacker_id)
+            .expect("attacker was checked");
+        hero.attacked = true;
+        hero.acted = true;
+        self.declare_attack(PendingAttack {
+            player,
+            attacker: attacker_id,
+            target: target_id,
+            spec: AttackSpec::default(),
+            taunted: false,
+        })
+    }
+
+    /// Whether `attacker_id` may attack `target_id` right now.
+    fn check_attack(
+        &self,
+        player: PlayerId,
+        attacker_id: HeroId,
+        target_id: HeroId,
+        reaches_support: bool,
+    ) -> Result<(), GameError> {
+        let attacker = self.players[player]
+            .hero(attacker_id)
+            .ok_or(GameError::UnknownHero(attacker_id))?;
+        if !attacker.can_attack(self.turn) || self.attacks_locked() {
+            return Err(GameError::CannotAttack);
+        }
+        let reaches = reaches_support
+            || attacker
+                .definition
+                .has_trait(|t| matches!(t, HeroTrait::ReachesSupport));
+        let enemy = &self.players[1 - player];
+        let target = enemy.hero(target_id).ok_or(GameError::InvalidTarget)?;
+        if target.status == HeroStatus::Purged || target.protected_turn == Some(self.turn) {
+            return Err(GameError::InvalidTarget);
+        }
+        let guardian = |hero: &HeroInstance| {
+            hero.status == HeroStatus::Active
+                && hero.role.is_frontline()
+                && hero
+                    .definition
+                    .has_trait(|t| matches!(t, HeroTrait::Guardian))
+        };
+        if enemy.field.iter().any(guardian) && !guardian(target) {
+            return Err(GameError::InvalidTarget);
+        }
+        // The support zone is out of reach while the frontline is held.
+        if !target.role.is_frontline() && enemy.frontline_count() > 0 && !reaches {
+            return Err(GameError::InvalidTarget);
+        }
+        Ok(())
+    }
+
+    /// Announces an attack. If the defender has a way to answer it (taunt,
+    /// reaction card), the game waits for them; otherwise it lands now.
+    fn declare_attack(&mut self, attack: PendingAttack) -> Result<(), GameError> {
+        self.events.push(GameEvent::AttackDeclared {
+            player: attack.player,
+            attacker: attack.attacker,
+            target: attack.target,
+        });
+        self.pending_attack = Some(attack);
+        self.continue_response()
+    }
+
+    /// After a response: drops a cancelled attack, and lands the attack once
+    /// the defender has nothing left to answer with.
+    fn continue_response(&mut self) -> Result<(), GameError> {
+        let Some(attack) = self.pending_attack else {
+            return Ok(());
+        };
+        let target_protected = self.players[1 - attack.player]
+            .hero(attack.target)
+            .is_none_or(|target| target.protected_turn == Some(self.turn));
+        if self.attacks_locked() || target_protected {
+            self.cancel_pending_attack();
+            return Ok(());
+        }
+        if self.response_options().is_empty() {
+            self.pending_attack = None;
+            self.finish_attack(attack)?;
+        }
+        Ok(())
+    }
+
+    fn cancel_pending_attack(&mut self) {
+        let Some(attack) = self.pending_attack.take() else {
+            return;
+        };
+        self.events.push(GameEvent::AttackCancelled {
+            player: 1 - attack.player,
+            target: attack.target,
+        });
+        self.after_attack(&attack);
+    }
+
+    fn after_attack(&mut self, attack: &PendingAttack) {
+        if attack.spec.discard_equipment
+            && let Some(hero) = self.players[attack.player].hero_mut(attack.attacker)
+        {
+            hero.equipment = None;
+        }
+    }
+
+    /// The defender declines to respond; the attack lands.
+    pub fn pass_response(&mut self, player: PlayerId) -> Result<(), GameError> {
+        let attack = self.ensure_response(player)?;
+        self.pending_attack = None;
+        self.finish_attack(attack)
+    }
+
+    /// A defender pulls the pending attack onto itself. Its taunt arrow must
+    /// point at the attacked neighbour, and it taunts once per round.
+    pub fn taunt(&mut self, player: PlayerId, hero_id: HeroId) -> Result<(), GameError> {
+        let attack = self.ensure_response(player)?;
+        if !self.can_taunt(&attack, hero_id) {
+            return Err(GameError::CannotTaunt);
+        }
+        self.players[player]
+            .hero_mut(hero_id)
+            .expect("taunter was checked")
+            .taunted = true;
+        if let Some(pending) = self.pending_attack.as_mut() {
+            pending.target = hero_id;
+            pending.taunted = true;
+        }
+        self.events.push(GameEvent::Taunted {
+            player,
+            hero: hero_id,
+            from: attack.target,
+        });
+        self.continue_response()
+    }
+
+    fn can_taunt(&self, attack: &PendingAttack, hero_id: HeroId) -> bool {
+        if attack.taunted || hero_id == attack.target {
+            return false;
+        }
+        let state = &self.players[1 - attack.player];
+        let (Some(target), Some(hero)) = (state.hero(attack.target), state.hero(hero_id)) else {
+            return false;
+        };
+        let Some(direction) = hero.definition.taunt else {
+            return false;
+        };
+        if !target.role.is_frontline()
+            || hero.role != Role::Defender
+            || hero.status != HeroStatus::Active
+            || hero.taunted
+        {
+            return false;
+        }
+        // Slots grow to the right: a defender just right of the target
+        // needs a left arrow, and vice versa.
+        (hero.slot == target.slot + 1 && direction.covers_left())
+            || (hero.slot + 1 == target.slot && direction.covers_right())
+    }
+
+    fn ensure_response(&self, player: PlayerId) -> Result<PendingAttack, GameError> {
+        self.ensure_running()?;
+        let attack = self.pending_attack.ok_or(GameError::NoPendingAttack)?;
+        if player != 1 - attack.player {
+            return Err(GameError::WrongPlayer);
+        }
+        Ok(attack)
+    }
+
+    /// Every way the defender can answer the pending attack, one action per
+    /// taunting hero and per distinct reaction card. Declining
+    /// ([`Action::PassResponse`]) is always possible and not listed.
+    pub fn response_options(&self) -> Vec<Action> {
+        let Some(attack) = self.pending_attack else {
+            return Vec::new();
+        };
+        let defender = 1 - attack.player;
+        let state = &self.players[defender];
+        let own: Vec<HeroId> = state.field.iter().map(HeroInstance::id).collect();
+        let mut options: Vec<Action> = own
+            .iter()
+            .copied()
+            .filter(|&hero| self.can_taunt(&attack, hero))
+            .map(|hero| Action::Taunt { hero })
+            .collect();
+        let mut seen = HashSet::new();
+        for card in state.hand.iter().filter(|card| card.is_reaction()) {
+            if seen.contains(&card.catalog_id) {
+                continue;
+            }
+            let candidates: Vec<Action> = match card.kind {
+                MixedCardKind::Ability { .. } => own
+                    .iter()
+                    .map(|&source| Action::PlayAbility {
+                        card: card.id,
+                        source,
+                        target: None,
+                    })
+                    .collect(),
+                // Prefer aiming items at the attacked hero.
+                MixedCardKind::Item { .. } => std::iter::once(Some(attack.target))
+                    .chain(std::iter::once(None))
+                    .chain(own.iter().copied().map(Some))
+                    .map(|target| Action::PlayItem {
+                        card: card.id,
+                        target,
+                    })
+                    .collect(),
+                MixedCardKind::Equipment { .. } => Vec::new(),
+            };
+            if let Some(action) = candidates
+                .into_iter()
+                .find(|&action| self.can_perform(defender, action))
+            {
+                seen.insert(card.catalog_id);
+                options.push(action);
+            }
+        }
+        options
+    }
+
+    /// Lands an attack on its target, then on any extra targets.
+    fn finish_attack(&mut self, attack: PendingAttack) -> Result<(), GameError> {
+        let PendingAttack {
+            player,
+            attacker,
+            target,
+            spec,
+            ..
+        } = attack;
+        let defender = 1 - player;
+        let Some(attacker_hero) = self.players[player].hero(attacker) else {
+            return Ok(());
+        };
+        let strength = self.attack_of(player, attacker_hero) + spec.bonus as u16;
+        let allow_reactions = !(spec.unblockable || attacker_hero.definition.is_unavoidable());
+        let splash = self.splash_targets(defender, target, &spec);
+        self.resolve_hit(player, attacker, target, strength, spec.purge, allow_reactions)?;
+        for extra in splash {
+            if self.phase == Phase::GameOver {
+                break;
+            }
+            let hittable = self.players[defender].hero(extra).is_some_and(|hero| {
+                hero.status != HeroStatus::Purged && hero.protected_turn != Some(self.turn)
+            });
+            if hittable {
+                self.resolve_hit(player, attacker, extra, strength, spec.purge, allow_reactions)?;
+            }
+        }
+        self.after_attack(&attack);
+        Ok(())
+    }
+
+    fn splash_targets(&self, defender: PlayerId, target: HeroId, spec: &AttackSpec) -> Vec<HeroId> {
+        let state = &self.players[defender];
+        if spec.all_targets {
+            return state
+                .field
+                .iter()
+                .filter(|hero| hero.id() != target && hero.status != HeroStatus::Purged)
+                .map(HeroInstance::id)
+                .collect();
+        }
+        match state.hero(target) {
+            Some(hero) if spec.extra_targets > 0 && hero.role.is_frontline() => {
+                self.nearest_frontline(defender, hero.slot, target, spec.extra_targets as usize)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Up to `count` frontline heroes closest to `around`, nearest first
+    /// (left wins a tie).
+    fn nearest_frontline(
+        &self,
+        player: PlayerId,
+        around: usize,
+        exclude: HeroId,
+        count: usize,
+    ) -> Vec<HeroId> {
+        let mut heroes: Vec<(usize, usize, HeroId)> = self.players[player]
+            .frontline()
+            .filter(|hero| hero.id() != exclude && hero.status != HeroStatus::Purged)
+            .map(|hero| (hero.slot.abs_diff(around), hero.slot, hero.id()))
+            .collect();
+        heroes.sort_unstable();
+        heroes.into_iter().take(count).map(|(_, _, id)| id).collect()
+    }
+
+    /// One hit of an attack: more strength than defense downs the target,
+    /// equal downs both until their next preparation, a downed target is
+    /// purged.
+    fn resolve_hit(
+        &mut self,
+        player: PlayerId,
+        attacker_id: HeroId,
+        target_id: HeroId,
+        strength: u16,
+        purge: bool,
+        allow_reactions: bool,
+    ) -> Result<(), GameError> {
+        let opponent = 1 - player;
+        let Some(target) = self.players[opponent].hero(target_id) else {
+            return Ok(());
+        };
+        let defense = self.defense_of(opponent, target);
+        let status = target.status;
+        self.events.push(GameEvent::Attack {
+            player,
+            attacker: attacker_id,
+            target: target_id,
+            strength,
+        });
+        if status == HeroStatus::Active
+            && allow_reactions
+            && self.react_to_attack(opponent, target_id, attacker_id)?
+        {
+            return Ok(());
+        }
+        match status {
+            HeroStatus::Down | HeroStatus::DownUntilPreparation => {
+                self.purge_hero(opponent, target_id)?;
+                self.credit_defeat(player, Some(attacker_id), true);
+            }
+            HeroStatus::Purged => {}
+            HeroStatus::Active if strength > defense => {
+                if purge {
+                    self.purge_hero(opponent, target_id)?;
+                } else {
+                    self.set_hero_down(opponent, target_id, HeroStatus::Down)?;
+                }
+                self.credit_defeat(player, Some(attacker_id), purge);
+            }
+            HeroStatus::Active if strength == defense => {
+                self.set_hero_down(opponent, target_id, HeroStatus::DownUntilPreparation)?;
+                self.set_hero_down(player, attacker_id, HeroStatus::DownUntilPreparation)?;
+            }
+            HeroStatus::Active => {}
+        }
+        Ok(())
+    }
+
+    /// The victor's hero downed or purged an enemy: growth traits on the
+    /// attacker, and the commander's bounty for a purge.
+    fn credit_defeat(&mut self, victor: PlayerId, attacker: Option<HeroId>, purged: bool) {
+        if self.phase == Phase::GameOver {
+            return;
+        }
+        if let Some(hero) = attacker.and_then(|id| self.players[victor].hero_mut(id))
+            && hero.status == HeroStatus::Active
+        {
+            let growth: Vec<(i8, i8)> = hero
+                .definition
+                .traits
+                .iter()
+                .filter_map(|t| match t {
+                    HeroTrait::GrowthOnKill { attack, defense } => Some((*attack, *defense)),
+                    _ => None,
+                })
+                .collect();
+            for (attack, defense) in growth {
+                hero.modifiers.push((Stat::Attack, attack as i32, None));
+                hero.modifiers.push((Stat::Defense, defense as i32, None));
+            }
+        }
+        if purged {
+            let state = &self.players[victor];
+            let bounty: u16 = state.commander_abilities().map_or(0, |commander| {
+                commander
+                    .traits
+                    .iter()
+                    .map(|t| match t {
+                        HeroTrait::KillBounty { supply } => *supply as u16,
+                        _ => 0,
+                    })
+                    .sum()
+            });
+            self.players[victor].supply += bounty;
+        }
+    }
+
+    /// Attack and defense bonuses from traits that look at the table.
+    fn trait_bonus(&self, player: PlayerId, hero: &HeroInstance) -> (i16, i16) {
+        if hero.status != HeroStatus::Active {
+            return (0, 0);
+        }
+        let state = &self.players[player];
+        let enemy = &self.players[1 - player];
+        let (mut attack, mut defense) = (0i16, 0i16);
+        for t in &hero.definition.traits {
+            match t {
+                HeroTrait::AloneDefense { amount }
+                    if hero.role.is_frontline() && state.frontline_count() == 1 =>
+                {
+                    defense += *amount as i16;
+                }
+                HeroTrait::WithAlliesAttack { names, amount }
+                    if state
+                        .field
+                        .iter()
+                        .any(|ally| ally.id() != hero.id() && names.contains(&ally.definition.name)) =>
+                {
+                    attack += *amount as i16;
+                }
+                HeroTrait::PerEnemyFrontline {
+                    attack: per_attack,
+                    defense: per_defense,
+                    min,
+                } => {
+                    let count = enemy.frontline_count() as i16;
+                    if count >= *min as i16 {
+                        attack += *per_attack as i16 * count;
+                        defense += *per_defense as i16 * count;
+                    }
+                }
+                _ => {}
+            }
+        }
+        for ally in state
+            .field
+            .iter()
+            .filter(|ally| ally.status == HeroStatus::Active)
+        {
+            for t in &ally.definition.traits {
+                if let HeroTrait::RaceAttackAura { race, amount } = t
+                    && hero.definition.race == *race
+                {
+                    attack += *amount as i16;
+                }
+            }
+        }
+        (attack, defense)
+    }
+
+    fn attack_of(&self, player: PlayerId, hero: &HeroInstance) -> u16 {
+        if hero.status != HeroStatus::Active {
+            return 0;
+        }
+        let (bonus, _) = self.trait_bonus(player, hero);
+        (hero.attack() as i16 + bonus).max(0) as u16
+    }
+
+    fn defense_of(&self, player: PlayerId, hero: &HeroInstance) -> u16 {
+        if hero.status != HeroStatus::Active {
+            return 0;
+        }
+        let (_, bonus) = self.trait_bonus(player, hero);
+        (hero.defense() as i16 + bonus).max(0) as u16
     }
 
     pub fn play_ability(
@@ -890,190 +2061,343 @@ impl Game {
         source_id: HeroId,
         target_id: Option<HeroId>,
     ) -> Result<(), GameError> {
-        self.ensure_action(player, &[Phase::Main, Phase::Combat])?;
-        let card_index = self.players[player]
+        let card = self
+            .players
+            .get(player)
+            .ok_or(GameError::WrongPlayer)?
             .hand
             .iter()
-            .position(|card| card.id == card_id)
+            .find(|card| card.id == card_id)
+            .cloned()
             .ok_or(GameError::UnknownCard(card_id))?;
-        let card = self.players[player].hand[card_index].clone();
         let MixedCardKind::Ability {
             genome_cost,
             effect,
-        } = card.kind.clone()
+            heroes,
+        } = card.kind
         else {
             return Err(GameError::InvalidCardType);
         };
-        let source = self.players[player]
+        let reaction = effect.is_reaction();
+        if reaction {
+            self.ensure_response(player)?;
+        } else {
+            self.ensure_action(player, &[Phase::Main, Phase::Combat])?;
+        }
+        if !heroes.is_empty() && !heroes.contains(&source_id) {
+            return Err(GameError::WrongHero);
+        }
+        let state = &self.players[player];
+        let source = state
             .hero(source_id)
             .ok_or(GameError::UnknownHero(source_id))?;
         if source.status != HeroStatus::Active {
             return Err(GameError::HeroUnavailable);
         }
+        // A role change spends the hero for its own turn; reactions happen
+        // on the opponent's turn.
+        if !reaction && source.role_changed {
+            return Err(GameError::HeroActed);
+        }
         if source.genome < genome_cost {
             return Err(GameError::InsufficientGenome);
         }
-        if let AbilityEffect::Attack { .. } = effect {
-            if self.phase != Phase::Combat
-                || !source.role.is_frontline()
-                || !source.can_attack(self.turn)
-            {
-                return Err(GameError::CannotAttack);
+        let enemy = &self.players[1 - player];
+        match &effect {
+            AbilityEffect::Attack {
+                reaches_support, ..
+            } => {
+                if self.phase != Phase::Combat {
+                    return Err(GameError::CannotAttack);
+                }
+                let target = target_id.ok_or(GameError::InvalidTarget)?;
+                self.check_attack(player, source_id, target, *reaches_support)?;
             }
-            if target_id.is_none() {
-                return Err(GameError::InvalidTarget);
+            AbilityEffect::RestoreGenome { .. } => {
+                let target = target_id.unwrap_or(source_id);
+                let hero = state.hero(target).ok_or(GameError::UnknownHero(target))?;
+                if hero.status != HeroStatus::Active {
+                    return Err(GameError::HeroUnavailable);
+                }
             }
+            AbilityEffect::RecoverHero => {
+                if source.role != Role::Support {
+                    return Err(GameError::NeedsSupport);
+                }
+                let target = target_id.ok_or(GameError::InvalidTarget)?;
+                let hero = state.hero(target).ok_or(GameError::UnknownHero(target))?;
+                if !hero.is_down() || hero.sealed {
+                    return Err(GameError::HeroUnavailable);
+                }
+            }
+            AbilityEffect::SummonSpecial { hero, role } => {
+                let definition = state
+                    .special_reserve
+                    .get(hero)
+                    .ok_or(GameError::UnknownHero(*hero))?;
+                if !definition.roles.contains(role) {
+                    return Err(GameError::InvalidRole);
+                }
+                if state.zone_len(*role) >= ZONE_CAPACITY {
+                    return Err(GameError::ZoneFull(*role));
+                }
+                if role.is_frontline() && state.supply < definition.summon_cost as u16 {
+                    return Err(GameError::InsufficientSupply);
+                }
+            }
+            AbilityEffect::Block { self_only } => {
+                let attack = self.pending_attack.expect("response was checked");
+                let unavoidable = attack.spec.unblockable
+                    || enemy
+                        .hero(attack.attacker)
+                        .is_some_and(|hero| hero.definition.is_unavoidable());
+                if unavoidable {
+                    return Err(GameError::Unblockable);
+                }
+                if *self_only && attack.target != source_id {
+                    return Err(GameError::InvalidTarget);
+                }
+            }
+            AbilityEffect::Disable { .. } | AbilityEffect::Seal => {
+                let target = target_id.ok_or(GameError::InvalidTarget)?;
+                let hero = enemy.hero(target).ok_or(GameError::InvalidTarget)?;
+                if hero.status == HeroStatus::Purged {
+                    return Err(GameError::InvalidTarget);
+                }
+            }
+            AbilityEffect::ResurrectHero => {
+                if !state.purgatory.iter().any(|hero| hero.id != state.commander_id) {
+                    return Err(GameError::InvalidTarget);
+                }
+            }
+            AbilityEffect::GenerateSupply { .. }
+            | AbilityEffect::Buff { .. }
+            | AbilityEffect::Manual => {}
         }
-        if matches!(effect, AbilityEffect::RecoverHero) && target_id.is_none() {
-            return Err(GameError::InvalidTarget);
+
+        let state = &mut self.players[player];
+        let source = state.hero_mut(source_id).expect("source was checked");
+        source.genome -= genome_cost;
+        if !reaction {
+            source.acted = true;
         }
-        if let AbilityEffect::SummonSpecial { hero, role } = effect {
-            let Some(definition) = self.players[player].special_reserve.get(&hero) else {
-                return Err(GameError::UnknownHero(hero));
-            };
-            if !definition.roles.contains(&role) {
-                return Err(GameError::InvalidRole);
-            }
-            if self.players[player].zone_len(role) >= ZONE_CAPACITY {
-                return Err(GameError::ZoneFull(role));
-            }
-            let cost = if role.is_frontline() {
-                definition.summon_cost as u16
-            } else {
-                0
-            };
-            if self.players[player].supply < cost {
-                return Err(GameError::InsufficientSupply);
-            }
-        }
-        if matches!(effect, AbilityEffect::RestoreGenome { .. }) {
-            let target = target_id.unwrap_or(source_id);
-            let hero = self.players[player]
-                .hero(target)
-                .ok_or(GameError::UnknownHero(target))?;
-            if hero.status != HeroStatus::Active {
-                return Err(GameError::HeroUnavailable);
-            }
-        }
-        if matches!(effect, AbilityEffect::RecoverHero) {
-            let target = target_id.expect("target was checked");
-            let hero = self.players[player]
-                .hero(target)
-                .ok_or(GameError::UnknownHero(target))?;
-            if hero.status != HeroStatus::Down && hero.status != HeroStatus::DownUntilPreparation {
-                return Err(GameError::HeroUnavailable);
-            }
-        }
-        if let AbilityEffect::Attack { .. } = effect {
-            let target = self.players[1 - player]
-                .hero(target_id.expect("target was checked"))
-                .ok_or(GameError::InvalidTarget)?;
-            if target.status == HeroStatus::Purged {
-                return Err(GameError::InvalidTarget);
-            }
-        }
-        self.players[player]
-            .hero_mut(source_id)
-            .expect("source was checked")
-            .genome -= genome_cost;
-        let card = self.players[player].hand.remove(card_index);
-        self.players[player].discard.push(card);
+        let index = state
+            .hand
+            .iter()
+            .position(|card| card.id == card_id)
+            .expect("card was checked");
+        let card = state.hand.remove(index);
+        state.discard.push(card);
         self.events.push(GameEvent::CardPlayed {
             player,
             card: card_id,
         });
         match effect {
-            AbilityEffect::Attack { power } => {
-                self.resolve_attack(
+            AbilityEffect::Attack { .. } => {
+                let source = self.players[player]
+                    .hero_mut(source_id)
+                    .expect("source was checked");
+                source.attacked = true;
+                source.genome_attack_used = true;
+                self.declare_attack(PendingAttack {
                     player,
-                    source_id,
-                    target_id.expect("attack target was checked"),
-                    power,
-                    true,
-                )?;
+                    attacker: source_id,
+                    target: target_id.expect("attack target was checked"),
+                    spec: AttackSpec::from_effect(&effect).expect("effect is an attack"),
+                    taunted: false,
+                })?;
             }
             AbilityEffect::RestoreGenome { amount } => {
-                let target = target_id.unwrap_or(source_id);
-                self.restore_genome(player, target, amount)?;
+                self.restore_genome(player, target_id.unwrap_or(source_id), amount)?;
             }
             AbilityEffect::GenerateSupply { amount } => {
-                self.players[player].supply += amount as u16
+                self.players[player].supply += amount as u16;
             }
             AbilityEffect::RecoverHero => {
-                let target = target_id.ok_or(GameError::InvalidTarget)?;
-                self.recover_hero(player, target)?;
+                self.recover_hero(player, target_id.expect("target was checked"))?;
             }
             AbilityEffect::SummonSpecial { hero, role } => {
-                let player_state = &mut self.players[player];
-                let definition = player_state
-                    .special_reserve
-                    .remove(&hero)
-                    .ok_or(GameError::UnknownHero(hero))?;
-                let cost = if role.is_frontline() {
-                    definition.summon_cost as u16
-                } else {
-                    0
-                };
-                player_state.supply -= cost;
-                player_state
-                    .field
-                    .push(HeroInstance::new(definition, role, self.turn));
-                self.events
-                    .push(GameEvent::HeroSummoned { player, hero, role });
+                self.summon_special(player, hero, role)?;
             }
+            AbilityEffect::Block { .. } => {
+                let attack = self.pending_attack.expect("response was checked");
+                self.events.push(GameEvent::AttackDodged {
+                    player,
+                    hero: attack.target,
+                    attacker: attack.attacker,
+                });
+                self.cancel_pending_attack();
+            }
+            AbilityEffect::Disable {
+                permanent,
+                extra_targets,
+            } => {
+                let enemy = 1 - player;
+                let target = target_id.expect("target was checked");
+                let until = if permanent { u32::MAX } else { self.turn + 1 };
+                let mut targets = vec![target];
+                if let Some(slot) = self.hero_slot(enemy, target) {
+                    targets.extend(self.nearest_frontline(enemy, slot, target, extra_targets as usize));
+                }
+                for id in targets {
+                    if let Some(hero) = self.players[enemy].hero_mut(id) {
+                        hero.disabled_until = Some(hero.disabled_until.map_or(until, |old| old.max(until)));
+                    }
+                }
+            }
+            AbilityEffect::Seal => {
+                let enemy = 1 - player;
+                let target = target_id.expect("target was checked");
+                let hero = self.players[enemy].hero_mut(target).expect("target was checked");
+                hero.sealed = true;
+                if hero.status == HeroStatus::Active {
+                    self.set_hero_down(enemy, target, HeroStatus::Down)?;
+                } else {
+                    hero.status = HeroStatus::Down;
+                }
+            }
+            AbilityEffect::Buff { attack, defense } => {
+                let turn = self.turn;
+                let source = self.players[player]
+                    .hero_mut(source_id)
+                    .expect("source was checked");
+                source.modifiers.push((Stat::Attack, attack as i32, Some(turn)));
+                source.modifiers.push((Stat::Defense, defense as i32, Some(turn)));
+            }
+            AbilityEffect::ResurrectHero => {
+                let state = &mut self.players[player];
+                let commander = state.commander_id;
+                let index = state
+                    .purgatory
+                    .iter()
+                    .rposition(|hero| hero.id != commander)
+                    .expect("purgatory was checked");
+                let hero = state.purgatory.remove(index);
+                let id = hero.id;
+                state.hero_hand.push(hero);
+                self.events.push(GameEvent::HeroReturned { player, hero: id });
+            }
+            AbilityEffect::Manual => {}
         }
         Ok(())
     }
 
+    /// Puts a special hero onto the field (abilities are the only way in).
+    fn summon_special(&mut self, player: PlayerId, hero: HeroId, role: Role) -> Result<(), GameError> {
+        let state = &mut self.players[player];
+        let slot = if role.is_frontline() {
+            state.pick_slot(None)?
+        } else {
+            0
+        };
+        let definition = state
+            .special_reserve
+            .remove(&hero)
+            .ok_or(GameError::UnknownHero(hero))?;
+        if role.is_frontline() {
+            state.supply -= definition.summon_cost as u16;
+        }
+        state
+            .field
+            .push(HeroInstance::new(definition, role, slot, self.turn));
+        self.events
+            .push(GameEvent::HeroSummoned { player, hero, role });
+        self.summon_companions(player, hero);
+        Ok(())
+    }
+
+    /// Plays an item. Items cost nothing. Reaction items can also be played
+    /// by the defender in answer to an attack.
     pub fn play_item(
         &mut self,
         player: PlayerId,
         card_id: CardId,
         target_id: Option<HeroId>,
     ) -> Result<(), GameError> {
-        self.ensure_action(player, &[Phase::Main])?;
-        let card_index = self.players[player]
+        let card = self
+            .players
+            .get(player)
+            .ok_or(GameError::WrongPlayer)?
+            .hand
+            .iter()
+            .find(|card| card.id == card_id)
+            .cloned()
+            .ok_or(GameError::UnknownCard(card_id))?;
+        let MixedCardKind::Item { effect, reaction } = card.kind else {
+            return Err(GameError::InvalidCardType);
+        };
+        let responding = self.pending_attack.is_some();
+        if responding {
+            if !reaction {
+                return Err(GameError::AwaitingResponse);
+            }
+            self.ensure_response(player)?;
+        } else {
+            self.ensure_action(player, &[Phase::Main])?;
+        }
+        let state = &self.players[player];
+        let own_target = || {
+            let target = target_id.ok_or(GameError::InvalidTarget)?;
+            state.hero(target).ok_or(GameError::UnknownHero(target))
+        };
+        match &effect {
+            ItemEffect::RestoreGenome { .. } => {
+                if own_target()?.status != HeroStatus::Active {
+                    return Err(GameError::HeroUnavailable);
+                }
+            }
+            ItemEffect::RecoverHero => {
+                let hero = own_target()?;
+                if !hero.is_down() || hero.sealed {
+                    return Err(GameError::HeroUnavailable);
+                }
+            }
+            ItemEffect::Protect { .. } => {
+                if !own_target()?.role.is_frontline() {
+                    return Err(GameError::InvalidTarget);
+                }
+            }
+            ItemEffect::SearchHero { cost } => {
+                if state.hero_deck.is_empty() {
+                    return Err(GameError::NothingToDraw);
+                }
+                if state.supply < *cost as u16 {
+                    return Err(GameError::InsufficientSupply);
+                }
+            }
+            ItemEffect::Reinforce { cost, margin } => {
+                let enemy_front = self.players[1 - player].frontline_count();
+                if enemy_front < state.frontline_count() + *margin as usize {
+                    return Err(GameError::InvalidTarget);
+                }
+                if state.supply < *cost as u16 {
+                    return Err(GameError::InsufficientSupply);
+                }
+                if state.free_slot().is_none() {
+                    return Err(GameError::ZoneFull(Role::Attacker));
+                }
+                if !state
+                    .hero_deck
+                    .iter()
+                    .any(|hero| hero.first_frontline_role().is_some())
+                {
+                    return Err(GameError::NothingToDraw);
+                }
+            }
+            ItemEffect::DrawCards { .. }
+            | ItemEffect::GenerateSupply { .. }
+            | ItemEffect::BuffClass { .. }
+            | ItemEffect::LockAttacks
+            | ItemEffect::Manual => {}
+        }
+        let state = &mut self.players[player];
+        let index = state
             .hand
             .iter()
             .position(|card| card.id == card_id)
-            .ok_or(GameError::UnknownCard(card_id))?;
-        let card = self.players[player].hand[card_index].clone();
-        let MixedCardKind::Item { effect } = card.kind.clone() else {
-            return Err(GameError::InvalidCardType);
-        };
-        if matches!(
-            effect,
-            ItemEffect::RestoreGenome { .. } | ItemEffect::RecoverHero
-        ) && target_id.is_none()
-        {
-            return Err(GameError::InvalidTarget);
-        }
-        if let Some(target) = target_id
-            && matches!(
-                effect,
-                ItemEffect::RestoreGenome { .. } | ItemEffect::RecoverHero
-            )
-        {
-            let hero = self.players[player]
-                .hero(target)
-                .ok_or(GameError::UnknownHero(target))?;
-            if matches!(effect, ItemEffect::RestoreGenome { .. })
-                && hero.status != HeroStatus::Active
-            {
-                return Err(GameError::HeroUnavailable);
-            }
-        }
-        if let ItemEffect::RecoverHero = effect {
-            let target = target_id.expect("target was checked");
-            let hero = self.players[player]
-                .hero(target)
-                .expect("target was checked");
-            if hero.status != HeroStatus::Down && hero.status != HeroStatus::DownUntilPreparation {
-                return Err(GameError::HeroUnavailable);
-            }
-        }
-        let card = self.players[player].hand.remove(card_index);
-        self.players[player].discard.push(card);
+            .expect("card was checked");
+        let card = state.hand.remove(index);
+        state.discard.push(card);
         self.events.push(GameEvent::CardPlayed {
             player,
             card: card_id,
@@ -1096,6 +2420,67 @@ impl Game {
             ItemEffect::RecoverHero => {
                 self.recover_hero(player, target_id.expect("target was checked"))?
             }
+            ItemEffect::BuffClass {
+                class,
+                attack,
+                defense,
+            } => {
+                let turn = self.turn;
+                for hero in self.players[player]
+                    .field
+                    .iter_mut()
+                    .filter(|hero| hero.definition.class == class)
+                {
+                    hero.modifiers.push((Stat::Attack, attack as i32, Some(turn)));
+                    hero.modifiers.push((Stat::Defense, defense as i32, Some(turn)));
+                }
+            }
+            ItemEffect::LockAttacks => self.attacks_locked_turn = Some(self.turn),
+            ItemEffect::Protect { zones } => {
+                let turn = self.turn;
+                let state = &mut self.players[player];
+                let target = state
+                    .hero(target_id.expect("target was checked"))
+                    .expect("target was checked");
+                let zones = (zones as usize).clamp(1, ZONE_CAPACITY);
+                let start = target.slot.min(ZONE_CAPACITY - zones);
+                for hero in state
+                    .field
+                    .iter_mut()
+                    .filter(|hero| hero.role.is_frontline() && (start..start + zones).contains(&hero.slot))
+                {
+                    hero.protected_turn = Some(turn);
+                }
+            }
+            ItemEffect::SearchHero { cost } => {
+                let state = &mut self.players[player];
+                state.supply -= cost as u16;
+                let hero = state.draw_hero().expect("hero deck was checked");
+                self.events.push(GameEvent::HeroDrawn { player, hero });
+            }
+            ItemEffect::Reinforce { cost, .. } => {
+                let state = &mut self.players[player];
+                state.supply -= cost as u16;
+                let index = state
+                    .hero_deck
+                    .iter()
+                    .rposition(|hero| hero.first_frontline_role().is_some())
+                    .expect("hero deck was checked");
+                let definition = state.hero_deck.remove(index);
+                let role = definition.first_frontline_role().expect("frontline role was checked");
+                let slot = state.free_slot().expect("free slot was checked");
+                let hero = definition.id;
+                state
+                    .field
+                    .push(HeroInstance::new(definition, role, slot, self.turn));
+                self.events
+                    .push(GameEvent::HeroSummoned { player, hero, role });
+                self.summon_companions(player, hero);
+            }
+            ItemEffect::Manual => {}
+        }
+        if responding {
+            self.continue_response()?;
         }
         Ok(())
     }
@@ -1116,10 +2501,14 @@ impl Game {
         let MixedCardKind::Equipment {
             attack_bonus,
             defense_bonus,
+            heroes,
         } = card.kind
         else {
             return Err(GameError::InvalidCardType);
         };
+        if !heroes.is_empty() && !heroes.contains(&hero_id) {
+            return Err(GameError::WrongHero);
+        }
         let hero = self.players[player]
             .hero(hero_id)
             .ok_or(GameError::UnknownHero(hero_id))?;
@@ -1161,60 +2550,81 @@ impl Game {
         Ok(())
     }
 
-    fn resolve_attack(
-        &mut self,
-        player: PlayerId,
-        attacker_id: HeroId,
-        target_id: HeroId,
-        bonus: u8,
-        genome_attack: bool,
-    ) -> Result<(), GameError> {
-        let attacker = self.players[player]
-            .hero(attacker_id)
-            .ok_or(GameError::UnknownHero(attacker_id))?;
-        if !attacker.can_attack(self.turn) {
-            return Err(GameError::CannotAttack);
+    /// Picks (or un-picks) a frontline hero to go without supply this
+    /// preparation, while supply is short. Withheld heroes get the
+    /// shortage penalty; the rest are paid in full.
+    pub fn withhold_supply(&mut self, player: PlayerId, hero_id: HeroId) -> Result<(), GameError> {
+        self.ensure_action(player, &[Phase::Preparation])?;
+        let state = &mut self.players[player];
+        if !state.upkeep_pending {
+            return Err(GameError::WrongPhase);
         }
-        let strength = attacker.attack() + bonus as u16;
-        let opponent = 1 - player;
-        let target = self.players[opponent]
-            .hero(target_id)
-            .ok_or(GameError::InvalidTarget)?;
-        let defense = target.defense();
-        let status = target.status;
-        self.players[player]
-            .hero_mut(attacker_id)
-            .expect("attacker was checked")
-            .attacked = true;
-        if genome_attack {
-            self.players[player]
-                .hero_mut(attacker_id)
-                .expect("attacker was checked")
-                .genome_attack_used = true;
+        let hero = state.hero(hero_id).ok_or(GameError::UnknownHero(hero_id))?;
+        if !hero.role.is_frontline()
+            || hero.status == HeroStatus::Purged
+            || hero.definition.upkeep_cost == 0
+        {
+            return Err(GameError::InvalidTarget);
         }
-        self.events.push(GameEvent::Attack {
-            player,
-            attacker: attacker_id,
-            target: target_id,
-            strength,
-        });
-        if status == HeroStatus::Active && self.react_to_attack(opponent, target_id, attacker_id)? {
+        if let Some(index) = state.withheld.iter().position(|&id| id == hero_id) {
+            state.withheld.remove(index);
+        } else {
+            state.withheld.push(hero_id);
+        }
+        Ok(())
+    }
+
+    fn settle_upkeep(&mut self) -> Result<(), GameError> {
+        let player = self.active_player;
+        let state = &self.players[player];
+        if !state.upkeep_pending {
             return Ok(());
         }
-        match status {
-            HeroStatus::Down | HeroStatus::DownUntilPreparation => {
-                self.purge_hero(opponent, target_id)
-            }
-            HeroStatus::Purged => Err(GameError::InvalidTarget),
-            HeroStatus::Active if strength > defense => {
-                self.set_hero_down(opponent, target_id, HeroStatus::Down)
-            }
-            HeroStatus::Active if strength == defense => {
-                self.set_hero_down(opponent, target_id, HeroStatus::DownUntilPreparation)?;
-                self.set_hero_down(player, attacker_id, HeroStatus::DownUntilPreparation)
-            }
-            HeroStatus::Active => Ok(()),
+        if state.upkeep_cost(&state.withheld) > state.supply {
+            return Err(GameError::InsufficientSupply);
         }
+        let state = &mut self.players[player];
+        let withheld = std::mem::take(&mut state.withheld);
+        state.upkeep_pending = false;
+        self.pay_upkeep(player, &withheld);
+        Ok(())
+    }
+
+    /// Pays every frontline hero's upkeep except the withheld ones, which
+    /// take a step of the shortage penalty: halved, then down, then purged.
+    fn pay_upkeep(&mut self, player_id: PlayerId, withheld: &[HeroId]) {
+        let player = &mut self.players[player_id];
+        for hero in player
+            .field
+            .iter_mut()
+            .filter(|hero| hero.role.is_frontline() && hero.status != HeroStatus::Purged)
+        {
+            let cost = hero.definition.upkeep_cost as u16;
+            if !withheld.contains(&hero.definition.id) {
+                player.supply -= cost;
+                hero.shortage_stage = 0;
+                hero.halved_by_shortage = false;
+                continue;
+            }
+            hero.shortage_stage = hero.shortage_stage.saturating_add(1);
+            match hero.shortage_stage {
+                1 => hero.halved_by_shortage = true,
+                2 => hero.status = HeroStatus::Down,
+                _ => hero.status = HeroStatus::Purged,
+            }
+            self.events.push(GameEvent::SupplyShortage {
+                player: player_id,
+                hero: hero.definition.id,
+                stage: hero.shortage_stage,
+            });
+            if hero.status == HeroStatus::Purged {
+                self.events.push(GameEvent::HeroPurged {
+                    player: player_id,
+                    hero: hero.definition.id,
+                });
+            }
+        }
+        self.sweep_purgatory(player_id);
     }
 
     fn set_hero_down(
@@ -1264,17 +2674,9 @@ impl Game {
         if commander_lost && self.phase != Phase::GameOver {
             self.winner = Some(1 - player);
             self.phase = Phase::GameOver;
+            self.pending_attack = None;
             self.events.push(GameEvent::GameWon { player: 1 - player });
             self.events.push(GameEvent::PhaseChanged(Phase::GameOver));
-        }
-    }
-
-    /// Rulebook §12: with no hero on the field and none summonable, the
-    /// commander must be placed on the frontline. Applied automatically.
-    fn auto_deploy_commander(&mut self) {
-        let player = self.active_player;
-        if self.phase != Phase::GameOver && self.must_deploy_commander(player) {
-            let _ = self.place_commander(player);
         }
     }
 
@@ -1301,7 +2703,7 @@ impl Game {
         let hero = self.players[player]
             .hero_mut(hero_id)
             .ok_or(GameError::UnknownHero(hero_id))?;
-        if hero.status != HeroStatus::Down && hero.status != HeroStatus::DownUntilPreparation {
+        if !hero.is_down() || hero.sealed {
             return Err(GameError::HeroUnavailable);
         }
         hero.status = HeroStatus::Active;
@@ -1312,74 +2714,70 @@ impl Game {
         Ok(())
     }
 
+    /// Start of the active player's turn: their heroes refresh, supply is
+    /// produced, then upkeep is due. If upkeep can't be paid in full, the
+    /// player has to choose who goes without (see [`Self::withhold_supply`]).
     fn prepare_active_player(&mut self) {
         let player_id = self.active_player;
         let player = &mut self.players[player_id];
+        player.turns_taken += 1;
         for hero in &mut player.field {
-            if hero.status == HeroStatus::DownUntilPreparation {
+            if hero.status == HeroStatus::DownUntilPreparation && !hero.sealed {
                 hero.status = HeroStatus::Active;
             }
             hero.attacked = false;
             hero.genome_attack_used = false;
             hero.equipment_changed = false;
             hero.role_changed = false;
+            hero.acted = false;
+            hero.taunted = false;
             hero.summoned_turn = None;
             hero.used_abilities.clear();
         }
-        // Support heroes produce; the commander produces once, on or off the
-        // field (rulebook §9, §12).
+        // Genome auras (downed heroes' abilities are switched off).
+        let aura: u8 = player
+            .field
+            .iter()
+            .filter(|hero| hero.status == HeroStatus::Active)
+            .flat_map(|hero| &hero.definition.traits)
+            .map(|t| match t {
+                HeroTrait::GenomeAura { amount } => *amount,
+                _ => 0,
+            })
+            .sum();
+        if aura > 0 {
+            for hero in player
+                .field
+                .iter_mut()
+                .filter(|hero| hero.status == HeroStatus::Active)
+            {
+                hero.genome = hero.genome.saturating_add(aura).min(hero.definition.genome);
+            }
+        }
+        // Active support heroes produce; the commander produces once, off
+        // the field or on it while active (rulebook §9, §12).
         let commander_id = player.commander_id;
         let production: u16 = player
             .field
             .iter()
-            .filter(|hero| !hero.role.is_frontline() && hero.definition.id != commander_id)
+            .filter(|hero| {
+                !hero.role.is_frontline()
+                    && hero.status == HeroStatus::Active
+                    && hero.definition.id != commander_id
+            })
             .map(|hero| hero.definition.supply_production as u16)
             .sum::<u16>()
             + player
-                .field
-                .iter()
-                .find(|hero| hero.definition.id == player.commander_id)
-                .map_or_else(
-                    || {
-                        player
-                            .hero_reserve
-                            .get(&player.commander_id)
-                            .map_or(0, |hero| hero.supply_production as u16)
-                    },
-                    |hero| hero.definition.supply_production as u16,
-                );
+                .commander_abilities()
+                .map_or(0, |commander| commander.supply_production as u16);
         player.supply = player.supply.saturating_add(production);
-        for hero in player
-            .field
-            .iter_mut()
-            .filter(|hero| hero.role.is_frontline() && hero.status != HeroStatus::Purged)
-        {
-            let cost = hero.definition.upkeep_cost as u16;
-            if player.supply >= cost {
-                player.supply -= cost;
-                hero.shortage_stage = 0;
-                hero.halved_by_shortage = false;
-            } else {
-                hero.shortage_stage = hero.shortage_stage.saturating_add(1);
-                match hero.shortage_stage {
-                    1 => hero.halved_by_shortage = true,
-                    2 => hero.status = HeroStatus::Down,
-                    _ => hero.status = HeroStatus::Purged,
-                }
-                self.events.push(GameEvent::SupplyShortage {
-                    player: player_id,
-                    hero: hero.definition.id,
-                    stage: hero.shortage_stage,
-                });
-                if hero.status == HeroStatus::Purged {
-                    self.events.push(GameEvent::HeroPurged {
-                        player: player_id,
-                        hero: hero.definition.id,
-                    });
-                }
-            }
+        player.withheld.clear();
+        if player.upkeep_cost(&[]) <= player.supply {
+            player.upkeep_pending = false;
+            self.pay_upkeep(player_id, &[]);
+        } else {
+            player.upkeep_pending = true;
         }
-        self.sweep_purgatory(player_id);
     }
 
     // -----------------------------------------------------------------------
@@ -1396,8 +2794,10 @@ impl Game {
     pub fn set_hero_abilities(&mut self, catalog: Catalog) -> Result<(), GameError> {
         for state in &self.players {
             let heroes = state
-                .hero_reserve
-                .values()
+                .hero_deck
+                .iter()
+                .chain(&state.hero_hand)
+                .chain(&state.commander)
                 .chain(state.special_reserve.values())
                 .chain(state.field.iter().map(|hero| &hero.definition));
             for hero in heroes {
@@ -1460,6 +2860,9 @@ impl Game {
         if hero.status != HeroStatus::Active {
             return Err(GameError::HeroUnavailable);
         }
+        if hero.role_changed {
+            return Err(GameError::HeroActed);
+        }
         let id = hero
             .definition
             .abilities
@@ -1480,6 +2883,14 @@ impl Game {
         if hero.genome < ability.genome_cost {
             return Err(GameError::InsufficientGenome);
         }
+        let revives = ability
+            .steps
+            .iter()
+            .any(|step| matches!(step.effect, Effect::Revive { .. }));
+        // Downed heroes only get back up through support heroes (or items).
+        if revives && hero.role != Role::Support {
+            return Err(GameError::NeedsSupport);
+        }
 
         // Validate the chosen target before changing anything.
         let target = match (ability.chosen_target(), target_id) {
@@ -1498,16 +2909,7 @@ impl Game {
                 let ally = self.players[player]
                     .hero(target)
                     .ok_or(GameError::InvalidTarget)?;
-                let needs_down = ability
-                    .steps
-                    .iter()
-                    .any(|step| matches!(step.effect, Effect::Revive { .. }));
-                if needs_down
-                    && !matches!(
-                        ally.status,
-                        HeroStatus::Down | HeroStatus::DownUntilPreparation
-                    )
-                {
+                if revives && (!ally.is_down() || ally.sealed) {
                     return Err(GameError::HeroUnavailable);
                 }
                 Some((player, target))
@@ -1519,6 +2921,7 @@ impl Game {
             .hero_mut(hero_id)
             .expect("hero was checked");
         hero.genome -= ability.genome_cost;
+        hero.acted = true;
         hero.used_abilities.push(id.clone());
         self.events.push(GameEvent::HeroAbilityUsed {
             player,
@@ -1551,7 +2954,7 @@ impl Game {
             (ability.trigger == Trigger::Reaction(Event::Attack)
                 && !hero.used_abilities.contains(id)
                 && hero.genome >= ability.genome_cost)
-            .then(|| ability.clone())
+                .then(|| ability.clone())
         });
         let Some(ability) = reaction else {
             return Ok(false);
@@ -1652,14 +3055,18 @@ impl Game {
             .hero(hero_id)
             .ok_or(GameError::InvalidTarget)?;
         let status = hero.status;
-        let defense = hero.defense();
+        let defense = self.defense_of(player, hero);
         self.events.push(GameEvent::Damaged {
             player,
             hero: hero_id,
             amount,
         });
         match status {
-            HeroStatus::Down | HeroStatus::DownUntilPreparation => self.purge_hero(player, hero_id),
+            HeroStatus::Down | HeroStatus::DownUntilPreparation => {
+                self.purge_hero(player, hero_id)?;
+                self.credit_defeat(1 - player, None, true);
+                Ok(())
+            }
             HeroStatus::Purged => Err(GameError::InvalidTarget),
             HeroStatus::Active if amount > defense => {
                 self.set_hero_down(player, hero_id, HeroStatus::Down)
@@ -1684,6 +3091,9 @@ impl Game {
         if player > 1 {
             return Err(GameError::WrongPlayer);
         }
+        if self.pending_attack.is_some() {
+            return Err(GameError::AwaitingResponse);
+        }
         if player != self.active_player {
             return Err(GameError::WrongPlayer);
         }
@@ -1699,16 +3109,30 @@ impl Game {
     }
 }
 
+/// Each player rolls a die until the rolls differ; the higher roll starts.
+fn roll_for_first_player() -> ([u8; 2], PlayerId) {
+    let mut rng = rand::rng();
+    loop {
+        let rolls = [rng.random_range(1..=6u8), rng.random_range(1..=6u8)];
+        if rolls[0] != rolls[1] {
+            return (rolls, if rolls[0] > rolls[1] { 0 } else { 1 });
+        }
+    }
+}
+
 /// A single player decision, as issued by a UI or AI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    /// Summon from the hero hand; `slot` picks the frontline position.
     Summon {
         hero: HeroId,
         role: Role,
+        slot: Option<usize>,
     },
     ChangeRole {
         hero: HeroId,
         role: Role,
+        slot: Option<usize>,
     },
     DeployCommander,
     Attack {
@@ -1734,6 +3158,19 @@ pub enum Action {
         ability: usize,
         target: Option<HeroId>,
     },
+    /// Defender only: pull the pending attack onto this hero.
+    Taunt {
+        hero: HeroId,
+    },
+    /// Defender only: let the pending attack land.
+    PassResponse,
+    /// Preparation with short supply: toggle a hero going without.
+    WithholdSupply {
+        hero: HeroId,
+    },
+    EndTurn {
+        draw: DrawSource,
+    },
 }
 
 /// Uniform action dispatch plus availability queries. Availability checks
@@ -1744,8 +3181,8 @@ impl Game {
 
     pub fn perform(&mut self, player: PlayerId, action: Action) -> Result<(), GameError> {
         match action {
-            Action::Summon { hero, role } => self.summon_hero(player, hero, role),
-            Action::ChangeRole { hero, role } => self.change_role(player, hero, role),
+            Action::Summon { hero, role, slot } => self.summon_hero(player, hero, role, slot),
+            Action::ChangeRole { hero, role, slot } => self.change_role(player, hero, role, slot),
             Action::DeployCommander => self.deploy_commander(player),
             Action::Attack { attacker, target } => self.attack(player, attacker, target),
             Action::PlayAbility {
@@ -1760,12 +3197,20 @@ impl Game {
                 ability,
                 target,
             } => self.use_hero_ability(player, hero, ability, target),
+            Action::Taunt { hero } => self.taunt(player, hero),
+            Action::PassResponse => self.pass_response(player),
+            Action::WithholdSupply { hero } => self.withhold_supply(player, hero),
+            Action::EndTurn { draw } => self.end_turn(player, draw),
         }
     }
 
     /// Whether `action` would succeed right now, without changing the game.
     pub fn can_perform(&self, player: PlayerId, action: Action) -> bool {
-        if let Action::ChangeRole { hero, role } = action
+        if let Action::ChangeRole {
+            hero,
+            role,
+            slot: None,
+        } = action
             && self.hero_role(player, hero) == Some(role)
         {
             // Technically legal but a no-op; never offer it.
@@ -1777,7 +3222,7 @@ impl Game {
     fn field_ids(&self, player: PlayerId) -> Vec<HeroId> {
         self.players
             .get(player)
-            .map(|state| state.field.iter().map(|hero| hero.definition.id).collect())
+            .map(|state| state.field.iter().map(HeroInstance::id).collect())
             .unwrap_or_default()
     }
 
@@ -1823,8 +3268,9 @@ impl Game {
         }
     }
 
-    /// Whether the card in `player`'s hand can be played right now with at
-    /// least one choice of source hero and target.
+    /// Whether the card in `player`'s hand can be played on their own turn
+    /// right now with at least one choice of source hero and target.
+    /// Reactions are offered through [`Self::response_options`] instead.
     pub fn can_play_card(&self, player: PlayerId, card_id: CardId) -> bool {
         if self
             .ensure_action(player, &[Phase::Main, Phase::Combat])
@@ -1909,56 +3355,77 @@ impl Game {
     fn any_hero_ability_usable(&self, player: PlayerId) -> bool {
         self.players[player].field.iter().any(|hero| {
             (0..hero.definition.abilities.len())
-                .any(|index| self.can_use_hero_ability(player, hero.definition.id, index))
+                .any(|index| self.can_use_hero_ability(player, hero.id(), index))
         })
     }
 
-    /// Whether the active player has any legal action in the current phase.
+    /// Whether the acting player has a decision to make right now. When this
+    /// is false the phase can safely be skipped.
     pub fn has_available_action(&self) -> bool {
-        let player = self.active_player;
         if self.ensure_running().is_err() {
             return false;
         }
-        if !self.playable_cards(player).is_empty() || self.any_hero_ability_usable(player) {
+        // The defender always gets to decide on a pending attack.
+        if self.pending_attack.is_some() {
             return true;
         }
+        let player = self.active_player;
         let state = &self.players[player];
         match self.phase {
+            Phase::Preparation => state.upkeep_pending,
             Phase::Main => {
-                self.can_perform(player, Action::DeployCommander)
-                    || state.hero_reserve.keys().any(|&hero| {
-                        Self::ROLES
-                            .iter()
-                            .any(|&role| self.can_perform(player, Action::Summon { hero, role }))
+                !self.playable_cards(player).is_empty()
+                    || self.any_hero_ability_usable(player)
+                    || self.can_perform(player, Action::DeployCommander)
+                    || state.hero_hand.iter().any(|hero| {
+                        Self::ROLES.iter().any(|&role| {
+                            self.can_perform(
+                                player,
+                                Action::Summon {
+                                    hero: hero.id,
+                                    role,
+                                    slot: None,
+                                },
+                            )
+                        })
                     })
                     || state.field.iter().any(|hero| {
                         Self::ROLES.iter().any(|&role| {
                             self.can_perform(
                                 player,
                                 Action::ChangeRole {
-                                    hero: hero.definition.id,
+                                    hero: hero.id(),
                                     role,
+                                    slot: None,
                                 },
                             )
                         })
                     })
             }
-            Phase::Combat => self
-                .field_ids(player)
-                .into_iter()
-                .any(|hero| self.can_hero_attack(player, hero)),
-            Phase::Preparation | Phase::End | Phase::GameOver => false,
+            Phase::Combat => {
+                !self.playable_cards(player).is_empty()
+                    || self.any_hero_ability_usable(player)
+                    || self
+                        .field_ids(player)
+                        .into_iter()
+                        .any(|hero| self.can_hero_attack(player, hero))
+            }
+            // The only choice at the end is drawing a hero instead.
+            Phase::End => self.can_draw_hero(player),
+            Phase::GameOver => false,
         }
     }
 
-    /// Effective attack, including equipment and shortage penalties.
+    /// Effective attack, including equipment, shortage and traits.
     pub fn hero_attack(&self, player: PlayerId, hero: HeroId) -> Option<u16> {
-        self.players.get(player)?.hero(hero).map(|h| h.attack())
+        let instance = self.players.get(player)?.hero(hero)?;
+        Some(self.attack_of(player, instance))
     }
 
-    /// Effective defense, including equipment and shortage penalties.
+    /// Effective defense, including equipment, shortage and traits.
     pub fn hero_defense(&self, player: PlayerId, hero: HeroId) -> Option<u16> {
-        self.players.get(player)?.hero(hero).map(|h| h.defense())
+        let instance = self.players.get(player)?.hero(hero)?;
+        Some(self.defense_of(player, instance))
     }
 
     /// The equipment card currently attached to a hero on the field.
@@ -2002,12 +3469,13 @@ fn resolve_player_deck(
     let special_heroes =
         resolve_hero_ids(deck.special_hero_ids, special_heroes_by_id, "special hero")?;
 
+    // Each copy gets its own id so cards in hand can be told apart.
     let mut mixed_deck = Vec::with_capacity(deck.card_ids.len());
-    let mut card_ids: VecDeque<_> = deck.card_ids.into();
-    while let Some(card_id) = card_ids.pop_front() {
-        let card = cards_by_id.get(&card_id).cloned().ok_or_else(|| {
+    for (index, card_id) in deck.card_ids.into_iter().enumerate() {
+        let mut card = cards_by_id.get(&card_id).cloned().ok_or_else(|| {
             GameError::InvalidSetup(format!("deck references unknown card id {card_id}"))
         })?;
+        card.id = index as CardId + 1;
         mixed_deck.push(card);
     }
     Ok(PlayerSetup {
@@ -2038,15 +3506,14 @@ fn resolve_hero_ids(
     catalog: &HashMap<HeroId, HeroDefinition>,
     category: &str,
 ) -> Result<Vec<HeroDefinition>, GameError> {
-    let mut heroes = Vec::with_capacity(hero_ids.len());
-    let mut hero_ids: VecDeque<_> = hero_ids.into();
-    while let Some(hero_id) = hero_ids.pop_front() {
-        let hero = catalog.get(&hero_id).cloned().ok_or_else(|| {
-            GameError::InvalidSetup(format!("deck references unknown {category} id {hero_id}"))
-        })?;
-        heroes.push(hero);
-    }
-    Ok(heroes)
+    hero_ids
+        .into_iter()
+        .map(|hero_id| {
+            catalog.get(&hero_id).cloned().ok_or_else(|| {
+                GameError::InvalidSetup(format!("deck references unknown {category} id {hero_id}"))
+            })
+        })
+        .collect()
 }
 
 fn validate_setup(setup: &PlayerSetup) -> Result<(), GameError> {
@@ -2092,668 +3559,11 @@ fn validate_setup(setup: &PlayerSetup) -> Result<(), GameError> {
         .any(|card| !card_ids.insert(card.id))
     {
         return Err(GameError::InvalidSetup(
-            "mixed card ids must be unique".into(),
+            "each card in the mixed deck needs its own id".into(),
         ));
     }
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn hero(id: HeroId, role: Role, attack: u8, defense: u8) -> HeroDefinition {
-        HeroDefinition::new(id, format!("Hero {id}"), [role]).with_stats(attack, defense, 3)
-    }
-
-    fn setup(player: u32, mixed_cards: Vec<MixedCard>) -> PlayerSetup {
-        let heroes = (0..5)
-            .map(|index| {
-                let id = player * 100 + index;
-                hero(
-                    id,
-                    if index == 0 {
-                        Role::Defender
-                    } else {
-                        Role::Attacker
-                    },
-                    3,
-                    2,
-                )
-            })
-            .collect::<Vec<_>>();
-        PlayerSetup {
-            commander: player * 100,
-            heroes,
-            special_heroes: vec![],
-            mixed_deck: mixed_cards,
-        }
-    }
-
-    fn mixed_cards() -> Vec<MixedCard> {
-        (0..MIXED_DECK_SIZE as u32)
-            .map(|id| MixedCard {
-                id,
-                name: format!("Card {id}"),
-                kind: MixedCardKind::Item {
-                    effect: ItemEffect::GenerateSupply { amount: 1 },
-                },
-            })
-            .collect()
-    }
-
-    fn start_game() -> Game {
-        Game::new(
-            [
-                setup(0, mixed_cards()),
-                setup(
-                    1,
-                    mixed_cards()
-                        .into_iter()
-                        .map(|mut card| {
-                            card.id += 100;
-                            card
-                        })
-                        .collect(),
-                ),
-            ],
-            GameConfig::default(),
-        )
-        .unwrap()
-    }
-
-    fn to_main(game: &mut Game) {
-        game.advance_phase().unwrap();
-    }
-
-    fn to_combat(game: &mut Game) {
-        game.advance_phase().unwrap();
-        game.advance_phase().unwrap();
-    }
-
-    #[test]
-    fn availability_queries_follow_phase_rules() {
-        let mut game = Game::new(
-            [
-                setup(0, mixed_cards()),
-                setup(
-                    1,
-                    mixed_cards()
-                        .into_iter()
-                        .map(|mut card| {
-                            card.id += 100;
-                            card
-                        })
-                        .collect(),
-                ),
-            ],
-            GameConfig {
-                starting_hand_size: 3,
-                ..GameConfig::default()
-            },
-        )
-        .unwrap();
-        // Preparation: nothing to do, nothing playable.
-        assert!(!game.has_available_action());
-        assert!(game.playable_cards(0).is_empty());
-
-        // Main: supply items are playable, and only for the active player.
-        to_main(&mut game);
-        assert!(game.has_available_action());
-        assert_eq!(game.playable_cards(0).len(), 3);
-        assert!(game.playable_cards(1).is_empty());
-
-        // Combat with no heroes able to attack and only item cards: idle.
-        game.advance_phase().unwrap();
-        assert!(!game.has_available_action());
-        assert!(game.playable_cards(0).is_empty());
-
-        // Queries must not mutate the game.
-        assert_eq!(game.hand(0).unwrap().len(), 3);
-    }
-
-    fn add_combatants(game: &mut Game) {
-        for (player, player_state) in game.players.iter_mut().enumerate() {
-            let hero_id = player as u32 * 100 + 1;
-            let definition = player_state.hero_reserve.remove(&hero_id).unwrap();
-            player_state
-                .field
-                .push(HeroInstance::new(definition, Role::Attacker, 0));
-        }
-    }
-
-    // -- Hero abilities ----------------------------------------------------
-
-    /// A game where player 0's hero 1 and player 1's hero 101 are on the
-    /// field as attackers (3 atk / 2 def), with the bundled ability catalog.
-    fn ability_game(own: &[&str], enemy: &[&str]) -> Game {
-        let mut game = start_game();
-        game.set_hero_abilities(
-            hero_abilities::parse_catalog(include_str!("../data/abilities.yaml")).unwrap(),
-        )
-        .unwrap();
-        game.players[0].hero_reserve.get_mut(&1).unwrap().abilities =
-            own.iter().map(|id| id.to_string()).collect();
-        game.players[1].hero_reserve.get_mut(&101).unwrap().abilities =
-            enemy.iter().map(|id| id.to_string()).collect();
-        add_combatants(&mut game);
-        game
-    }
-
-    #[test]
-    fn abilities_spend_genome_and_need_enough_of_it() {
-        let mut game = ability_game(&["shield"], &[]);
-        to_main(&mut game);
-        game.players[0].hero_mut(1).unwrap().genome = 0;
-        assert!(!game.can_use_hero_ability(0, 1, 0));
-        assert_eq!(
-            game.use_hero_ability(0, 1, 0, None),
-            Err(GameError::InsufficientGenome)
-        );
-        game.players[0].hero_mut(1).unwrap().genome = 2;
-        game.use_hero_ability(0, 1, 0, None).unwrap();
-        assert_eq!(game.hero_genome(0, 1), Some(1));
-    }
-
-    #[test]
-    fn reaction_without_genome_does_not_fire() {
-        let mut game = ability_game(&[], &["graze"]);
-        game.players[1].hero_mut(101).unwrap().genome = 0;
-        to_combat(&mut game);
-        game.attack(0, 1, 101).unwrap();
-        assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
-    }
-
-    #[test]
-    fn ability_cost_must_be_below_hero_max_genome() {
-        let mut game = start_game();
-        game.players[0].hero_reserve.get_mut(&1).unwrap().abilities = vec!["shield".into()];
-        game.players[0].hero_reserve.get_mut(&1).unwrap().genome = 1;
-        let error = game
-            .set_hero_abilities(
-                hero_abilities::parse_catalog(include_str!("../data/abilities.yaml")).unwrap(),
-            )
-            .unwrap_err();
-        assert!(matches!(error, GameError::InvalidSetup(message) if message.contains("max genome")));
-    }
-
-    #[test]
-    fn unknown_ability_reference_is_rejected() {
-        let mut game = start_game();
-        game.players[0].hero_reserve.get_mut(&1).unwrap().abilities = vec!["nope".into()];
-        let error = game.set_hero_abilities(Catalog::new()).unwrap_err();
-        assert!(matches!(error, GameError::InvalidSetup(message) if message.contains("nope")));
-    }
-
-    fn end_turn(game: &mut Game) {
-        while game.phase() != Phase::End {
-            game.advance_phase().unwrap();
-        }
-        game.advance_phase().unwrap();
-    }
-
-    #[test]
-    fn shield_lasts_through_the_opponents_next_turn_and_is_once_per_turn() {
-        let mut game = ability_game(&["shield"], &[]);
-        to_main(&mut game);
-        game.use_hero_ability(0, 1, 0, None).unwrap();
-        assert_eq!(game.hero_defense(0, 1), Some(5));
-        assert_eq!(
-            game.use_hero_ability(0, 1, 0, None),
-            Err(GameError::AbilityAlreadyUsed)
-        );
-        end_turn(&mut game);
-        assert_eq!(game.active_player(), 1);
-        assert_eq!(game.hero_defense(0, 1), Some(5), "still up on the opponent's turn");
-        end_turn(&mut game);
-        assert_eq!(game.active_player(), 0);
-        assert_eq!(game.hero_defense(0, 1), Some(2), "gone once their turn ended");
-    }
-
-    #[test]
-    fn end_of_turn_buffs_expire_when_the_turn_ends() {
-        let mut game = ability_game(&[], &[]);
-        game.set_phase(Phase::Main);
-        game.apply_effect(
-            0,
-            1,
-            Effect::Modify {
-                stat: Stat::Attack,
-                amount: 2,
-                duration: Duration::EndOfTurn,
-            },
-            None,
-        )
-        .unwrap();
-        assert_eq!(game.hero_attack(0, 1), Some(5));
-        end_turn(&mut game);
-        assert_eq!(game.hero_attack(0, 1), Some(3));
-    }
-
-    #[test]
-    fn second_player_can_use_abilities_on_their_turn() {
-        let mut game = ability_game(&[], &["shield"]);
-        game.active_player = 1;
-        game.phase = Phase::Main;
-        game.use_hero_ability(1, 101, 0, None).unwrap();
-        assert_eq!(game.hero_defense(1, 101), Some(5));
-    }
-
-    #[test]
-    fn hammer_downs_a_weaker_target_and_needs_one() {
-        let mut game = ability_game(&["hammer"], &[]);
-        to_main(&mut game);
-        assert_eq!(
-            game.use_hero_ability(0, 1, 0, None),
-            Err(GameError::InvalidTarget)
-        );
-        assert_eq!(
-            game.use_hero_ability(0, 1, 0, Some(1)),
-            Err(GameError::InvalidTarget),
-            "own heroes are not opponents"
-        );
-        game.use_hero_ability(0, 1, 0, Some(101)).unwrap();
-        assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
-    }
-
-    #[test]
-    fn revive_brings_a_downed_ally_back() {
-        let mut game = ability_game(&["revive"], &[]);
-        game.players[0].field.push(HeroInstance::new(
-            hero(2, Role::Attacker, 3, 2),
-            Role::Attacker,
-            0,
-        ));
-        to_main(&mut game);
-        assert_eq!(
-            game.use_hero_ability(0, 1, 0, Some(2)),
-            Err(GameError::HeroUnavailable),
-            "only downed heroes can be revived"
-        );
-        game.players[0].hero_mut(2).unwrap().status = HeroStatus::Down;
-        game.use_hero_ability(0, 1, 0, Some(2)).unwrap();
-        assert_eq!(game.hero_status(0, 2), Some(HeroStatus::Active));
-    }
-
-    #[test]
-    fn reactions_cannot_be_activated() {
-        let mut game = ability_game(&["graze"], &[]);
-        to_main(&mut game);
-        assert_eq!(
-            game.use_hero_ability(0, 1, 0, None),
-            Err(GameError::AbilityNotActivatable)
-        );
-    }
-
-    #[test]
-    fn graze_dodges_one_attack_per_turn() {
-        let mut game = ability_game(&[], &["graze"]);
-        game.players[0].field.push(HeroInstance::new(
-            hero(2, Role::Attacker, 3, 2),
-            Role::Attacker,
-            0,
-        ));
-        to_combat(&mut game);
-        game.attack(0, 1, 101).unwrap();
-        assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Active));
-        assert!(game.events().iter().any(|event| matches!(
-            event,
-            GameEvent::AttackDodged { hero: 101, attacker: 1, .. }
-        )));
-        // The reaction is spent: the second attack lands.
-        game.attack(0, 2, 101).unwrap();
-        assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
-    }
-
-    #[test]
-    fn counter_dodges_and_strikes_back() {
-        let mut game = ability_game(&[], &["counter"]);
-        game.players[0].hero_mut(1).unwrap().definition.defense = 1;
-        to_combat(&mut game);
-        game.attack(0, 1, 101).unwrap();
-        assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Active));
-        // 2 damage against defense 1 downs the attacker.
-        assert_eq!(game.hero_status(0, 1), Some(HeroStatus::Down));
-    }
-
-    #[test]
-    fn bundled_game_loads_hero_abilities() {
-        let root = env!("CARGO_MANIFEST_DIR");
-        let mut game = Game::from_yaml_files(
-            format!("{root}/data/cards.yaml"),
-            format!("{root}/data/decks.yaml"),
-            GameConfig::default(),
-        )
-        .unwrap();
-        game.load_hero_abilities(format!("{root}/data/abilities.yaml"))
-            .unwrap();
-    }
-
-    #[test]
-    fn setup_enforces_rulebook_deck_sizes() {
-        let mut invalid = setup(0, mixed_cards());
-        invalid.mixed_deck.pop();
-        let error =
-            Game::new([invalid, setup(1, mixed_cards())], GameConfig::default()).unwrap_err();
-        assert!(matches!(error, GameError::InvalidSetup(_)));
-    }
-
-    #[test]
-    fn yaml_files_load_two_complete_decks_from_all_card_piles() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut game = Game::from_yaml_files(
-            root.join("data/cards.yaml"),
-            root.join("data/decks.yaml"),
-            GameConfig {
-                starting_hand_size: 5,
-                ..GameConfig::default()
-            },
-        )
-        .unwrap();
-
-        let expected_commanders = [1, 101];
-        let expected_special_heroes = [6, 106];
-        for player in 0..2 {
-            assert_eq!(game.hand(player).unwrap().len(), 5);
-            assert_eq!(game.deck_size(player), Some(35));
-            assert_eq!(game.players[player].hero_reserve.len(), 5);
-            assert_eq!(game.players[player].special_reserve.len(), 1);
-            assert_eq!(
-                game.players[player].commander_id,
-                expected_commanders[player]
-            );
-            assert!(
-                game.players[player]
-                    .hero_reserve
-                    .contains_key(&game.players[player].commander_id)
-            );
-            assert!(
-                game.players[player]
-                    .special_reserve
-                    .contains_key(&expected_special_heroes[player])
-            );
-
-            let player_state = &mut game.players[player];
-            let mut cards = player_state.mixed_deck.drain(..).collect::<Vec<_>>();
-            cards.append(&mut player_state.hand);
-            assert_eq!(cards.len(), MIXED_DECK_SIZE);
-            assert_eq!(
-                cards
-                    .iter()
-                    .filter(|card| matches!(card.kind, MixedCardKind::Ability { .. }))
-                    .count(),
-                14
-            );
-            assert_eq!(
-                cards
-                    .iter()
-                    .filter(|card| matches!(card.kind, MixedCardKind::Item { .. }))
-                    .count(),
-                13
-            );
-            assert_eq!(
-                cards
-                    .iter()
-                    .filter(|card| matches!(card.kind, MixedCardKind::Equipment { .. }))
-                    .count(),
-                13
-            );
-        }
-    }
-
-    #[test]
-    fn yaml_deck_rejects_card_ids_missing_from_catalog() {
-        let cards_yaml = "heroes: [{id: 1, name: First, roles: [defender], attack: 1, defense: 1, genome: 1, summon_cost: 0, upkeep_cost: 0, supply_production: 0}, {id: 2, name: Second, roles: [defender], attack: 1, defense: 1, genome: 1, summon_cost: 0, upkeep_cost: 0, supply_production: 0}]";
-        let decks_yaml = "players: [{commander: 1, hero_ids: [1], card_ids: [999]}, {commander: 2, hero_ids: [2], card_ids: []}]";
-
-        let error =
-            Game::from_yaml_strs(cards_yaml, decks_yaml, GameConfig::default()).unwrap_err();
-        assert!(
-            matches!(&error, GameError::InvalidSetup(message) if message.contains("unknown card id 999")),
-            "unexpected error: {error:?}"
-        );
-    }
-
-    #[test]
-    fn yaml_deck_requires_commander_to_be_in_hero_roster() {
-        let cards_yaml = "heroes: [{id: 1, name: First, roles: [defender], attack: 1, defense: 1, genome: 1, summon_cost: 0, upkeep_cost: 0, supply_production: 0}, {id: 2, name: Second, roles: [defender], attack: 1, defense: 1, genome: 1, summon_cost: 0, upkeep_cost: 0, supply_production: 0}]";
-        let decks_yaml = "players: [{commander: 1, hero_ids: [], card_ids: []}, {commander: 2, hero_ids: [2], card_ids: []}]";
-
-        let error =
-            Game::from_yaml_strs(cards_yaml, decks_yaml, GameConfig::default()).unwrap_err();
-        assert!(matches!(
-                error,
-                GameError::InvalidSetup(message) if message.contains("commander id 1 must be included in hero_ids")
-        ));
-    }
-
-    #[test]
-    fn phases_advance_and_end_turn_draws_then_switches_player() {
-        let mut game = start_game();
-        assert_eq!(game.phase(), Phase::Preparation);
-        assert_eq!(game.active_player(), 0);
-        to_combat(&mut game);
-        game.advance_phase().unwrap();
-        game.advance_phase().unwrap();
-        assert_eq!(game.active_player(), 1);
-        assert_eq!(game.turn(), 2);
-        assert_eq!(game.phase(), Phase::Preparation);
-        assert_eq!(game.hand(0).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn summoned_heroes_cannot_attack_until_a_later_turn() {
-        let mut game = start_game();
-        to_main(&mut game);
-        game.summon_hero(0, 1, Role::Attacker).unwrap();
-        game.advance_phase().unwrap();
-        assert_eq!(game.attack(0, 1, 100), Err(GameError::CannotAttack));
-    }
-
-    #[test]
-    fn stronger_attack_downs_target_and_next_attack_purges_it() {
-        let mut game = start_game();
-        add_combatants(&mut game);
-        to_combat(&mut game);
-        game.attack(0, 1, 101).unwrap();
-        assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
-        game.players[0].field.push(HeroInstance::new(
-            hero(2, Role::Attacker, 3, 2),
-            Role::Attacker,
-            0,
-        ));
-        game.attack(0, 2, 101).unwrap();
-        assert_eq!(game.hero_status(1, 101), None);
-        assert!(game.in_purgatory(1, 101));
-    }
-
-    #[test]
-    fn purgatory_frees_the_field_slot() {
-        let mut game = start_game();
-        add_combatants(&mut game);
-        to_combat(&mut game);
-        game.attack(0, 1, 101).unwrap();
-        game.players[0].field.push(HeroInstance::new(
-            hero(2, Role::Attacker, 3, 2),
-            Role::Attacker,
-            0,
-        ));
-        game.attack(0, 2, 101).unwrap();
-        assert!(game.field(1).unwrap().iter().all(|(id, _, _)| *id != 101));
-        assert_eq!(game.players[1].zone_len(Role::Attacker), 0);
-    }
-
-    #[test]
-    fn commander_is_forced_onto_the_frontline_when_nothing_can_be_summoned() {
-        let mut game = start_game();
-        // Empty every summonable hero except the commander.
-        game.players[0].hero_reserve.retain(|&id, _| id == 0);
-        game.advance_phase().unwrap();
-        assert_eq!(game.phase(), Phase::Main);
-        let role = game.hero_role(0, 0).expect("commander deployed");
-        assert!(role.is_frontline());
-    }
-
-    #[test]
-    fn commander_production_counts_once() {
-        let mut game = start_game();
-        let mut commander = game.players[0].hero_reserve.remove(&0).unwrap();
-        commander.supply_production = 3;
-        commander.roles = vec![Role::Support];
-        game.players[0]
-            .field
-            .push(HeroInstance::new(commander, Role::Support, 0));
-        game.players[0].supply = 0;
-        game.prepare_active_player();
-        assert_eq!(game.supply(0), Some(3));
-    }
-
-    #[test]
-    fn equal_attack_downs_both_heroes_temporarily() {
-        let mut game = start_game();
-        add_combatants(&mut game);
-        to_combat(&mut game);
-        game.players[1].hero_mut(101).unwrap().definition.defense = 3;
-        game.attack(0, 1, 101).unwrap();
-        assert_eq!(
-            game.hero_status(0, 1),
-            Some(HeroStatus::DownUntilPreparation)
-        );
-        assert_eq!(
-            game.hero_status(1, 101),
-            Some(HeroStatus::DownUntilPreparation)
-        );
-    }
-
-    #[test]
-    fn genome_attack_uses_genome_and_prevents_normal_attack() {
-        let mut game = start_game();
-        let ability = MixedCard {
-            id: 500,
-            name: "Ability".into(),
-            kind: MixedCardKind::Ability {
-                genome_cost: 1,
-                effect: AbilityEffect::Attack { power: 2 },
-            },
-        };
-        game.players[0].hand.push(ability);
-        add_combatants(&mut game);
-        to_combat(&mut game);
-        game.players[1].hero_mut(101).unwrap().definition.defense = 4;
-        game.play_ability(0, 500, 1, Some(101)).unwrap();
-        assert_eq!(game.hero_genome(0, 1), Some(2));
-        assert_eq!(game.attack(0, 1, 101), Err(GameError::CannotAttack));
-        assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
-    }
-
-    #[test]
-    fn second_attack_on_commander_ends_game() {
-        let mut game = start_game();
-        to_main(&mut game);
-        let attacker = game.players[0].hero_reserve.remove(&1).unwrap();
-        game.players[0]
-            .field
-            .push(HeroInstance::new(attacker, Role::Attacker, 0));
-        let commander = game.players[1].hero_reserve.remove(&100).unwrap();
-        game.players[1]
-            .field
-            .push(HeroInstance::new(commander, Role::Defender, 0));
-        game.players[1].commander_deployed = true;
-        game.advance_phase().unwrap();
-        game.attack(0, 1, 100).unwrap();
-        game.players[0].field.push(HeroInstance::new(
-            hero(2, Role::Attacker, 3, 2),
-            Role::Attacker,
-            0,
-        ));
-        game.attack(0, 2, 100).unwrap();
-        assert_eq!(game.winner(), Some(0));
-        assert_eq!(game.phase(), Phase::GameOver);
-    }
-
-    #[test]
-    fn supply_shortage_halves_then_downs_then_purges_frontline_heroes() {
-        let mut game = start_game();
-        let mut frontline = hero(1, Role::Attacker, 4, 4).with_supply(0, 1, 0);
-        frontline.genome = 3;
-        game.players[0].hero_reserve.remove(&1);
-        game.players[0]
-            .field
-            .push(HeroInstance::new(frontline, Role::Attacker, 0));
-        game.players[0].supply = 0;
-
-        game.prepare_active_player();
-        assert_eq!(game.players[0].field[0].attack(), 2);
-        game.prepare_active_player();
-        assert_eq!(game.hero_status(0, 1), Some(HeroStatus::Down));
-        game.prepare_active_player();
-        assert_eq!(game.hero_status(0, 1), None);
-        assert!(game.in_purgatory(0, 1));
-    }
-
-    #[test]
-    fn special_hero_can_only_enter_play_through_ability_effect() {
-        let mut first = setup(0, mixed_cards());
-        first.special_heroes = vec![hero(50, Role::Support, 0, 1)];
-        let mut game = Game::new(
-            [
-                first,
-                setup(
-                    1,
-                    mixed_cards()
-                        .into_iter()
-                        .map(|mut card| {
-                            card.id += 100;
-                            card
-                        })
-                        .collect(),
-                ),
-            ],
-            GameConfig::default(),
-        )
-        .unwrap();
-        game.players[0].hand.push(MixedCard {
-            id: 700,
-            name: "Ability".into(),
-            kind: MixedCardKind::Ability {
-                genome_cost: 1,
-                effect: AbilityEffect::SummonSpecial {
-                    hero: 50,
-                    role: Role::Support,
-                },
-            },
-        });
-        to_main(&mut game);
-        game.summon_hero(0, 1, Role::Attacker).unwrap();
-        game.play_ability(0, 700, 1, None).unwrap();
-        assert_eq!(game.hero_role(0, 50), Some(Role::Support));
-        assert_eq!(game.hero_genome(0, 1), Some(2));
-        assert_eq!(
-            game.summon_hero(0, 50, Role::Support),
-            Err(GameError::UnknownHero(50))
-        );
-    }
-
-    #[test]
-    fn commander_requires_forced_deployment_when_no_affordable_hero_remains() {
-        let mut game = start_game();
-        for hero_id in 1..5 {
-            let hero = game.players[0].hero_reserve.get_mut(&hero_id).unwrap();
-            hero.summon_cost = 2;
-        }
-        game.players[0].supply = 0;
-        // Entering the main phase places the commander automatically (§12).
-        to_main(&mut game);
-
-        assert_eq!(game.hero_role(0, 0), Some(Role::Defender));
-        assert!(!game.must_deploy_commander(0));
-        assert_eq!(
-            game.summon_hero(0, 0, Role::Defender),
-            Err(GameError::CommanderNotDeployable)
-        );
-        assert_eq!(
-            game.deploy_commander(0),
-            Err(GameError::CommanderNotDeployable)
-        );
-    }
-}
+mod tests;

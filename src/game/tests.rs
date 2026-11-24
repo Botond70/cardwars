@@ -1,0 +1,1410 @@
+use super::*;
+
+fn hero(id: HeroId, role: Role, attack: u8, defense: u8) -> HeroDefinition {
+    HeroDefinition::new(id, format!("Hero {id}"), [role]).with_stats(attack, defense, 3)
+}
+
+fn setup(player: u32, mixed_cards: Vec<MixedCard>) -> PlayerSetup {
+    let heroes = (0..5)
+        .map(|index| {
+            let id = player * 100 + index;
+            hero(
+                id,
+                if index == 0 {
+                    Role::Defender
+                } else {
+                    Role::Attacker
+                },
+                3,
+                2,
+            )
+        })
+        .collect::<Vec<_>>();
+    PlayerSetup {
+        commander: player * 100,
+        heroes,
+        special_heroes: vec![],
+        mixed_deck: mixed_cards,
+    }
+}
+
+fn card(id: CardId, kind: MixedCardKind) -> MixedCard {
+    MixedCard {
+        id,
+        catalog_id: id,
+        name: format!("Card {id}"),
+        text: String::new(),
+        kind,
+    }
+}
+
+fn mixed_cards() -> Vec<MixedCard> {
+    (0..MIXED_DECK_SIZE as u32)
+        .map(|id| {
+            card(
+                id,
+                MixedCardKind::Item {
+                    effect: ItemEffect::GenerateSupply { amount: 1 },
+                    reaction: false,
+                },
+            )
+        })
+        .collect()
+}
+
+/// Player 0 starts, every hero starts in hand, no mixed cards in hand.
+fn config() -> GameConfig {
+    GameConfig {
+        starting_supply: 10,
+        starting_hand_size: 0,
+        starting_hero_hand: 15,
+        first_player: Some(0),
+    }
+}
+
+fn start_with(config: GameConfig) -> Game {
+    Game::new([setup(0, mixed_cards()), setup(1, mixed_cards())], config).unwrap()
+}
+
+fn start_game() -> Game {
+    start_with(config())
+}
+
+fn to_main(game: &mut Game) {
+    game.advance_phase().unwrap();
+}
+
+fn to_combat(game: &mut Game) {
+    game.advance_phase().unwrap();
+    game.advance_phase().unwrap();
+}
+
+fn end_turn(game: &mut Game) {
+    while game.phase() != Phase::End {
+        game.advance_phase().unwrap();
+    }
+    game.advance_phase().unwrap();
+}
+
+/// Removes a hero from wherever it waits (hand, deck or commander seat).
+fn take_hero(game: &mut Game, player: PlayerId, id: HeroId) -> HeroDefinition {
+    let state = &mut game.players[player];
+    if let Some(index) = state.hero_hand.iter().position(|h| h.id == id) {
+        return state.hero_hand.remove(index);
+    }
+    if let Some(index) = state.hero_deck.iter().position(|h| h.id == id) {
+        return state.hero_deck.remove(index);
+    }
+    if state.commander.as_ref().is_some_and(|h| h.id == id) {
+        return state.commander.take().unwrap();
+    }
+    panic!("hero {id} is not waiting to be played");
+}
+
+/// Puts a hero straight onto the field, ready to act.
+fn place(game: &mut Game, player: PlayerId, definition: HeroDefinition, role: Role, slot: usize) {
+    game.players[player]
+        .field
+        .push(HeroInstance::new(definition, role, slot, 0));
+}
+
+fn place_from_hand(game: &mut Game, player: PlayerId, id: HeroId, role: Role, slot: usize) {
+    let definition = take_hero(game, player, id);
+    place(game, player, definition, role, slot);
+}
+
+/// Hero 1 for player 0 and hero 101 for player 1, as attackers in slot 0.
+fn add_combatants(game: &mut Game) {
+    place_from_hand(game, 0, 1, Role::Attacker, 0);
+    place_from_hand(game, 1, 101, Role::Attacker, 0);
+}
+
+fn hand_card(game: &mut Game, player: PlayerId, card: MixedCard) {
+    game.players[player].hand.push(card);
+}
+
+// -- Setup, dice and hands -------------------------------------------------
+
+#[test]
+fn dice_decide_who_starts() {
+    for _ in 0..20 {
+        let game = start_with(GameConfig {
+            first_player: None,
+            ..config()
+        });
+        let [first, second] = game.opening_roll();
+        assert_ne!(first, second, "ties are rerolled");
+        let expected = if first > second { 0 } else { 1 };
+        assert_eq!(game.active_player(), expected);
+        assert!(matches!(
+            game.events()[0],
+            GameEvent::DiceRolled { first, .. } if first == expected
+        ));
+    }
+}
+
+#[test]
+fn opening_hand_is_three_heroes_and_four_mixed_cards() {
+    let game = start_with(GameConfig::default());
+    for player in 0..2 {
+        assert_eq!(game.hero_hand(player).unwrap().len(), 3);
+        assert_eq!(game.hand(player).unwrap().len(), 4);
+        // Five heroes minus the commander minus three in hand.
+        assert_eq!(game.hero_deck_size(player), Some(1));
+        assert!(
+            game.hero_hand(player)
+                .unwrap()
+                .iter()
+                .all(|hero| Some(hero.id) != game.commander_id(player)),
+            "the commander never sits in the hero deck or hand"
+        );
+    }
+}
+
+#[test]
+fn availability_queries_follow_phase_rules() {
+    let mut game = start_with(GameConfig {
+        starting_hand_size: 3,
+        starting_hero_hand: 0,
+        ..config()
+    });
+    // Preparation: nothing to do, nothing playable.
+    assert!(!game.has_available_action());
+    assert!(game.playable_cards(0).is_empty());
+
+    // Main: supply items are playable, and only for the active player.
+    to_main(&mut game);
+    assert!(game.has_available_action());
+    assert_eq!(game.playable_cards(0).len(), 3);
+    assert!(game.playable_cards(1).is_empty());
+
+    // Combat with no heroes able to attack and only item cards: idle.
+    game.advance_phase().unwrap();
+    assert!(!game.has_available_action());
+    assert!(game.playable_cards(0).is_empty());
+
+    // Queries must not mutate the game.
+    assert_eq!(game.hand(0).unwrap().len(), 3);
+}
+
+#[test]
+fn setup_enforces_rulebook_deck_sizes() {
+    let mut invalid = setup(0, mixed_cards());
+    invalid.mixed_deck.pop();
+    let error = Game::new([invalid, setup(1, mixed_cards())], config()).unwrap_err();
+    assert!(matches!(error, GameError::InvalidSetup(_)));
+}
+
+#[test]
+fn phases_advance_and_end_turn_draws_then_switches_player() {
+    let mut game = start_game();
+    assert_eq!(game.phase(), Phase::Preparation);
+    assert_eq!(game.active_player(), 0);
+    end_turn(&mut game);
+    assert_eq!(game.active_player(), 1);
+    assert_eq!(game.turn(), 2);
+    assert_eq!(game.phase(), Phase::Preparation);
+    assert_eq!(game.hand(0).unwrap().len(), 1);
+}
+
+#[test]
+fn end_of_turn_hero_draw_costs_three_supply() {
+    let mut game = start_with(GameConfig {
+        starting_hero_hand: 0,
+        ..config()
+    });
+    while game.phase() != Phase::End {
+        game.advance_phase().unwrap();
+    }
+    assert!(game.has_available_action(), "the draw choice waits for the player");
+    let supply = game.supply(0).unwrap();
+    game.end_turn(0, DrawSource::Hero).unwrap();
+    assert_eq!(game.supply(0), Some(supply - HERO_DRAW_COST));
+    assert_eq!(game.hero_hand(0).unwrap().len(), 1);
+    assert_eq!(game.hand(0).unwrap().len(), 0, "no mixed card on a hero draw");
+    assert_eq!(game.active_player(), 1);
+}
+
+#[test]
+fn hero_draw_needs_supply() {
+    let mut game = start_with(GameConfig {
+        starting_hero_hand: 0,
+        ..config()
+    });
+    while game.phase() != Phase::End {
+        game.advance_phase().unwrap();
+    }
+    game.players[0].supply = HERO_DRAW_COST - 1;
+    assert!(!game.has_available_action(), "nothing to choose: skip with a mixed draw");
+    assert_eq!(
+        game.end_turn(0, DrawSource::Hero),
+        Err(GameError::InsufficientSupply)
+    );
+}
+
+// -- Summoning and slots ---------------------------------------------------
+
+#[test]
+fn summoned_heroes_cannot_attack_until_a_later_turn() {
+    let mut game = start_game();
+    place_from_hand(&mut game, 1, 101, Role::Attacker, 0);
+    to_main(&mut game);
+    game.summon_hero(0, 1, Role::Attacker, None).unwrap();
+    game.advance_phase().unwrap();
+    assert_eq!(game.attack(0, 1, 101), Err(GameError::CannotAttack));
+}
+
+#[test]
+fn summons_fill_slots_left_to_right_or_where_asked() {
+    let mut game = start_game();
+    to_main(&mut game);
+    game.summon_hero(0, 1, Role::Attacker, Some(3)).unwrap();
+    game.summon_hero(0, 2, Role::Attacker, None).unwrap();
+    assert_eq!(game.hero_slot(0, 1), Some(3));
+    assert_eq!(game.hero_slot(0, 2), Some(0));
+    assert_eq!(
+        game.summon_hero(0, 3, Role::Attacker, Some(3)),
+        Err(GameError::InvalidSlot)
+    );
+}
+
+// -- Combat ----------------------------------------------------------------
+
+#[test]
+fn stronger_attack_downs_target_and_next_attack_purges_it() {
+    let mut game = start_game();
+    add_combatants(&mut game);
+    to_combat(&mut game);
+    game.attack(0, 1, 101).unwrap();
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
+    place(&mut game, 0, hero(2, Role::Attacker, 3, 2), Role::Attacker, 1);
+    game.attack(0, 2, 101).unwrap();
+    assert_eq!(game.hero_status(1, 101), None);
+    assert!(game.in_purgatory(1, 101));
+}
+
+#[test]
+fn purgatory_frees_the_field_slot() {
+    let mut game = start_game();
+    add_combatants(&mut game);
+    to_combat(&mut game);
+    game.attack(0, 1, 101).unwrap();
+    place(&mut game, 0, hero(2, Role::Attacker, 3, 2), Role::Attacker, 1);
+    game.attack(0, 2, 101).unwrap();
+    assert!(game.field(1).unwrap().iter().all(|(id, _, _)| *id != 101));
+    assert_eq!(game.players[1].zone_len(Role::Attacker), 0);
+    assert!(game.players[1].slot_free(0));
+}
+
+#[test]
+fn equal_attack_downs_both_heroes_temporarily() {
+    let mut game = start_game();
+    add_combatants(&mut game);
+    to_combat(&mut game);
+    game.players[1].hero_mut(101).unwrap().definition.defense = 3;
+    game.attack(0, 1, 101).unwrap();
+    assert_eq!(game.hero_status(0, 1), Some(HeroStatus::DownUntilPreparation));
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::DownUntilPreparation));
+}
+
+#[test]
+fn genome_attack_uses_genome_and_prevents_normal_attack() {
+    let mut game = start_game();
+    hand_card(
+        &mut game,
+        0,
+        card(
+            500,
+            MixedCardKind::Ability {
+                genome_cost: 1,
+                effect: AbilityEffect::attack(2),
+                heroes: vec![],
+            },
+        ),
+    );
+    add_combatants(&mut game);
+    to_combat(&mut game);
+    game.players[1].hero_mut(101).unwrap().definition.defense = 4;
+    game.play_ability(0, 500, 1, Some(101)).unwrap();
+    assert_eq!(game.hero_genome(0, 1), Some(2));
+    assert_eq!(game.attack(0, 1, 101), Err(GameError::CannotAttack));
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
+}
+
+#[test]
+fn ability_cards_only_work_for_their_hero() {
+    let mut game = start_game();
+    hand_card(
+        &mut game,
+        0,
+        card(
+            500,
+            MixedCardKind::Ability {
+                genome_cost: 1,
+                effect: AbilityEffect::attack(2),
+                heroes: vec![2],
+            },
+        ),
+    );
+    add_combatants(&mut game);
+    to_combat(&mut game);
+    assert_eq!(
+        game.play_ability(0, 500, 1, Some(101)),
+        Err(GameError::WrongHero)
+    );
+}
+
+#[test]
+fn second_attack_on_commander_ends_game() {
+    let mut game = start_game();
+    to_main(&mut game);
+    place_from_hand(&mut game, 0, 1, Role::Attacker, 0);
+    place_from_hand(&mut game, 1, 100, Role::Defender, 0);
+    game.advance_phase().unwrap();
+    game.attack(0, 1, 100).unwrap();
+    place(&mut game, 0, hero(2, Role::Attacker, 3, 2), Role::Attacker, 1);
+    game.attack(0, 2, 100).unwrap();
+    assert_eq!(game.winner(), Some(0));
+    assert_eq!(game.phase(), Phase::GameOver);
+}
+
+// Rule 2: the support zone is out of reach while the frontline is held.
+#[test]
+fn support_zone_needs_reach_while_the_frontline_is_held() {
+    let mut game = start_game();
+    place_from_hand(&mut game, 0, 1, Role::Attacker, 0);
+    place_from_hand(&mut game, 1, 101, Role::Attacker, 0);
+    place(&mut game, 1, hero(150, Role::Support, 1, 1), Role::Support, 0);
+    hand_card(
+        &mut game,
+        0,
+        card(
+            500,
+            MixedCardKind::Ability {
+                genome_cost: 1,
+                effect: AbilityEffect::Attack {
+                    power: 0,
+                    reaches_support: true,
+                    unblockable: false,
+                    extra_targets: 0,
+                    all_targets: false,
+                    purge: false,
+                    discard_equipment: false,
+                },
+                heroes: vec![],
+            },
+        ),
+    );
+    to_combat(&mut game);
+    assert_eq!(game.attack(0, 1, 150), Err(GameError::InvalidTarget));
+    game.play_ability(0, 500, 1, Some(150)).unwrap();
+    assert_eq!(game.hero_status(1, 150), Some(HeroStatus::Down));
+}
+
+#[test]
+fn support_zone_is_open_once_the_frontline_is_empty() {
+    let mut game = start_game();
+    place_from_hand(&mut game, 0, 1, Role::Attacker, 0);
+    place(&mut game, 1, hero(150, Role::Support, 1, 1), Role::Support, 0);
+    to_combat(&mut game);
+    game.attack(0, 1, 150).unwrap();
+    assert_eq!(game.hero_status(1, 150), Some(HeroStatus::Down));
+}
+
+#[test]
+fn reaches_support_trait_lets_a_hero_hit_the_support_zone() {
+    let mut game = start_game();
+    let mut velox = take_hero(&mut game, 0, 1);
+    velox.traits = vec![HeroTrait::ReachesSupport];
+    place(&mut game, 0, velox, Role::Attacker, 0);
+    place_from_hand(&mut game, 1, 101, Role::Attacker, 0);
+    place(&mut game, 1, hero(150, Role::Support, 1, 1), Role::Support, 0);
+    to_combat(&mut game);
+    game.attack(0, 1, 150).unwrap();
+    assert_eq!(game.hero_status(1, 150), Some(HeroStatus::Down));
+}
+
+#[test]
+fn guardian_must_be_attacked_first() {
+    let mut game = start_game();
+    add_combatants(&mut game);
+    let mut guardian = hero(160, Role::Defender, 1, 9);
+    guardian.traits = vec![HeroTrait::Guardian];
+    place(&mut game, 1, guardian, Role::Defender, 1);
+    to_combat(&mut game);
+    assert_eq!(game.attack(0, 1, 101), Err(GameError::InvalidTarget));
+    game.attack(0, 1, 160).unwrap();
+}
+
+#[test]
+fn extra_targets_hit_the_nearest_frontline_neighbours() {
+    let mut game = start_game();
+    place_from_hand(&mut game, 0, 1, Role::Attacker, 0);
+    for (id, slot) in [(101, 0), (102, 1), (103, 2), (104, 4)] {
+        place_from_hand(&mut game, 1, id, Role::Attacker, slot);
+    }
+    hand_card(
+        &mut game,
+        0,
+        card(
+            500,
+            MixedCardKind::Ability {
+                genome_cost: 1,
+                effect: AbilityEffect::Attack {
+                    power: 0,
+                    reaches_support: false,
+                    unblockable: false,
+                    extra_targets: 2,
+                    all_targets: false,
+                    purge: false,
+                    discard_equipment: false,
+                },
+                heroes: vec![],
+            },
+        ),
+    );
+    to_combat(&mut game);
+    game.play_ability(0, 500, 1, Some(102)).unwrap();
+    for id in [101, 102, 103] {
+        assert_eq!(game.hero_status(1, id), Some(HeroStatus::Down), "hero {id}");
+    }
+    assert_eq!(game.hero_status(1, 104), Some(HeroStatus::Active));
+}
+
+// -- Rule 1: taunt ------------------------------------------------------------
+
+/// Player 0's attacker 1 vs player 1's attacker 101 in slot 1, with a
+/// defender (taunt arrow `direction`) in `slot`.
+fn taunt_game(direction: TauntDirection, slot: usize) -> Game {
+    let mut game = start_game();
+    place_from_hand(&mut game, 0, 1, Role::Attacker, 0);
+    place_from_hand(&mut game, 1, 101, Role::Attacker, 1);
+    let mut defender = take_hero(&mut game, 1, 100);
+    defender.defense = 9;
+    defender.taunt = Some(direction);
+    place(&mut game, 1, defender, Role::Defender, slot);
+    to_combat(&mut game);
+    game
+}
+
+#[test]
+fn taunt_pulls_the_attack_onto_the_defender() {
+    // Defender right of the target, pointing left at it.
+    let mut game = taunt_game(TauntDirection::Left, 2);
+    game.attack(0, 1, 101).unwrap();
+    assert_eq!(game.acting_player(), 1, "the defender gets to answer");
+    assert_eq!(game.response_options(), vec![Action::Taunt { hero: 100 }]);
+    assert_eq!(game.advance_phase(), Err(GameError::AwaitingResponse));
+    assert_eq!(game.attack(0, 1, 101), Err(GameError::AwaitingResponse));
+    game.taunt(1, 100).unwrap();
+    assert!(game.pending_attack().is_none());
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Active));
+    assert_eq!(game.hero_status(1, 100), Some(HeroStatus::Active), "3 atk < 9 def");
+}
+
+#[test]
+fn taunt_only_reaches_the_side_its_arrow_points_to() {
+    // Defender right of the target but pointing right: no taunt, so the
+    // attack lands at once without asking.
+    let mut game = taunt_game(TauntDirection::Right, 2);
+    game.attack(0, 1, 101).unwrap();
+    assert!(game.pending_attack().is_none());
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
+
+    // Pointing right from the left of the target works.
+    let mut game = taunt_game(TauntDirection::Right, 0);
+    game.attack(0, 1, 101).unwrap();
+    assert_eq!(game.response_options(), vec![Action::Taunt { hero: 100 }]);
+
+    // Two slots away is not adjacent.
+    let mut game = taunt_game(TauntDirection::Both, 3);
+    game.attack(0, 1, 101).unwrap();
+    assert!(game.pending_attack().is_none());
+}
+
+#[test]
+fn defender_may_let_the_attack_through() {
+    let mut game = taunt_game(TauntDirection::Both, 2);
+    game.attack(0, 1, 101).unwrap();
+    assert_eq!(game.pass_response(0), Err(GameError::WrongPlayer));
+    game.pass_response(1).unwrap();
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
+}
+
+#[test]
+fn taunt_is_once_per_round() {
+    let mut game = taunt_game(TauntDirection::Both, 2);
+    place(&mut game, 0, hero(2, Role::Attacker, 3, 2), Role::Attacker, 1);
+    game.attack(0, 1, 101).unwrap();
+    game.taunt(1, 100).unwrap();
+    game.attack(0, 2, 101).unwrap();
+    assert!(game.pending_attack().is_none(), "no second taunt this round");
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
+    // Refreshed at its owner's preparation.
+    end_turn(&mut game);
+    assert!(!game.hero_flags(1, 100).unwrap().taunt_used);
+}
+
+#[test]
+fn only_active_defenders_taunt() {
+    let mut game = taunt_game(TauntDirection::Both, 2);
+    game.players[1].hero_mut(100).unwrap().role = Role::Attacker;
+    game.attack(0, 1, 101).unwrap();
+    assert!(game.pending_attack().is_none());
+}
+
+// -- Rule 8: reactions ------------------------------------------------------
+
+#[test]
+fn reaction_item_answers_an_attack_on_the_opponents_turn() {
+    let mut game = start_game();
+    add_combatants(&mut game);
+    hand_card(
+        &mut game,
+        1,
+        card(
+            900,
+            MixedCardKind::Item {
+                effect: ItemEffect::LockAttacks,
+                reaction: true,
+            },
+        ),
+    );
+    to_combat(&mut game);
+    game.attack(0, 1, 101).unwrap();
+    assert_eq!(
+        game.response_options(),
+        vec![Action::PlayItem {
+            card: 900,
+            target: Some(101)
+        }]
+    );
+    game.play_item(1, 900, Some(101)).unwrap();
+    assert!(game.pending_attack().is_none());
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Active));
+    assert!(game.attacks_locked());
+    assert!(
+        game.events()
+            .iter()
+            .any(|event| matches!(event, GameEvent::AttackCancelled { target: 101, .. }))
+    );
+}
+
+#[test]
+fn ordinary_items_cannot_be_played_in_response() {
+    let mut game = start_game();
+    add_combatants(&mut game);
+    hand_card(
+        &mut game,
+        1,
+        card(
+            900,
+            MixedCardKind::Item {
+                effect: ItemEffect::GenerateSupply { amount: 1 },
+                reaction: false,
+            },
+        ),
+    );
+    to_combat(&mut game);
+    game.attack(0, 1, 101).unwrap();
+    assert!(game.pending_attack().is_none(), "nothing to answer with");
+}
+
+#[test]
+fn barricade_protects_two_zones() {
+    let mut game = start_game();
+    place_from_hand(&mut game, 0, 1, Role::Attacker, 0);
+    place(&mut game, 0, hero(2, Role::Attacker, 3, 2), Role::Attacker, 1);
+    place_from_hand(&mut game, 1, 101, Role::Attacker, 3);
+    place_from_hand(&mut game, 1, 102, Role::Attacker, 4);
+    hand_card(
+        &mut game,
+        1,
+        card(
+            900,
+            MixedCardKind::Item {
+                effect: ItemEffect::Protect { zones: 2 },
+                reaction: true,
+            },
+        ),
+    );
+    to_combat(&mut game);
+    game.attack(0, 1, 102).unwrap();
+    game.play_item(1, 900, Some(102)).unwrap();
+    assert_eq!(game.hero_status(1, 102), Some(HeroStatus::Active));
+    // The barricade covers slots 3 and 4.
+    assert_eq!(game.attack(0, 2, 101), Err(GameError::InvalidTarget));
+}
+
+#[test]
+fn block_card_cancels_an_attack_unless_unblockable() {
+    let block = |id| {
+        card(
+            id,
+            MixedCardKind::Ability {
+                genome_cost: 1,
+                effect: AbilityEffect::Block { self_only: true },
+                heroes: vec![],
+            },
+        )
+    };
+    let mut game = start_game();
+    add_combatants(&mut game);
+    hand_card(&mut game, 1, block(900));
+    to_combat(&mut game);
+    game.attack(0, 1, 101).unwrap();
+    game.play_ability(1, 900, 101, None).unwrap();
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Active));
+    assert_eq!(game.hero_genome(1, 101), Some(2));
+
+    let mut game = start_game();
+    let mut leo = take_hero(&mut game, 0, 1);
+    leo.traits = vec![HeroTrait::Unavoidable];
+    place(&mut game, 0, leo, Role::Attacker, 0);
+    place_from_hand(&mut game, 1, 101, Role::Attacker, 0);
+    hand_card(&mut game, 1, block(900));
+    to_combat(&mut game);
+    game.attack(0, 1, 101).unwrap();
+    assert!(game.pending_attack().is_none(), "an unavoidable attack can't be blocked");
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
+}
+
+#[test]
+fn block_cards_are_reactions_only() {
+    let mut game = start_game();
+    add_combatants(&mut game);
+    hand_card(
+        &mut game,
+        0,
+        card(
+            900,
+            MixedCardKind::Ability {
+                genome_cost: 1,
+                effect: AbilityEffect::Block { self_only: false },
+                heroes: vec![],
+            },
+        ),
+    );
+    to_main(&mut game);
+    assert_eq!(
+        game.play_ability(0, 900, 1, None),
+        Err(GameError::NoPendingAttack)
+    );
+    assert!(game.playable_cards(0).is_empty());
+}
+
+// -- Rule 3: role change spends the hero --------------------------------------
+
+#[test]
+fn changing_role_spends_the_hero_for_the_turn() {
+    let mut game = start_game();
+    let mut flexible = take_hero(&mut game, 0, 1);
+    flexible.roles = vec![Role::Attacker, Role::Defender];
+    place(&mut game, 0, flexible, Role::Attacker, 0);
+    place_from_hand(&mut game, 1, 101, Role::Attacker, 0);
+    to_main(&mut game);
+    game.change_role(0, 1, Role::Defender, None).unwrap();
+    assert!(game.hero_flags(0, 1).unwrap().spent);
+    game.advance_phase().unwrap();
+    assert_eq!(game.attack(0, 1, 101), Err(GameError::CannotAttack));
+}
+
+#[test]
+fn a_hero_that_acted_cannot_change_role() {
+    let mut game = start_game();
+    let mut flexible = take_hero(&mut game, 0, 1);
+    flexible.roles = vec![Role::Attacker, Role::Support];
+    place(&mut game, 0, flexible, Role::Attacker, 0);
+    game.players[0].hero_mut(1).unwrap().acted = true;
+    to_main(&mut game);
+    assert_eq!(
+        game.change_role(0, 1, Role::Support, None),
+        Err(GameError::HeroActed)
+    );
+}
+
+#[test]
+fn moving_to_the_frontline_takes_a_slot() {
+    let mut game = start_game();
+    let mut flexible = take_hero(&mut game, 0, 1);
+    flexible.roles = vec![Role::Attacker, Role::Support];
+    place(&mut game, 0, flexible, Role::Support, 0);
+    place(&mut game, 0, hero(2, Role::Attacker, 3, 2), Role::Attacker, 0);
+    to_main(&mut game);
+    game.change_role(0, 1, Role::Attacker, None).unwrap();
+    assert_eq!(game.hero_slot(0, 1), Some(1));
+}
+
+// -- Rules 4 and 5: downed supports, recovery ----------------------------------
+
+#[test]
+fn downed_support_heroes_produce_nothing() {
+    let mut game = start_game();
+    let mut producer = hero(150, Role::Support, 0, 1);
+    producer.supply_production = 3;
+    place(&mut game, 0, producer, Role::Support, 0);
+    game.players[0].supply = 0;
+    game.prepare_active_player();
+    assert_eq!(game.supply(0), Some(3));
+    game.players[0].hero_mut(150).unwrap().status = HeroStatus::Down;
+    game.players[0].supply = 0;
+    game.prepare_active_player();
+    assert_eq!(game.supply(0), Some(0));
+}
+
+#[test]
+fn downed_heroes_lose_their_traits() {
+    let mut game = start_game();
+    let mut healer = hero(150, Role::Support, 0, 1);
+    healer.traits = vec![HeroTrait::GenomeAura { amount: 1 }];
+    place(&mut game, 0, healer, Role::Support, 0);
+    place_from_hand(&mut game, 0, 1, Role::Attacker, 0);
+    game.players[0].hero_mut(1).unwrap().genome = 0;
+    game.prepare_active_player();
+    assert_eq!(game.hero_genome(0, 1), Some(1));
+    game.players[0].hero_mut(150).unwrap().status = HeroStatus::Down;
+    game.prepare_active_player();
+    assert_eq!(game.hero_genome(0, 1), Some(1), "a downed healer heals nobody");
+}
+
+#[test]
+fn recovery_abilities_need_a_support_hero() {
+    let mut game = start_game();
+    let mut medic = take_hero(&mut game, 0, 1);
+    medic.roles = vec![Role::Attacker, Role::Support];
+    place(&mut game, 0, medic, Role::Attacker, 0);
+    place(&mut game, 0, hero(2, Role::Attacker, 3, 2), Role::Attacker, 1);
+    game.players[0].hero_mut(2).unwrap().status = HeroStatus::Down;
+    hand_card(
+        &mut game,
+        0,
+        card(
+            500,
+            MixedCardKind::Ability {
+                genome_cost: 1,
+                effect: AbilityEffect::RecoverHero,
+                heroes: vec![],
+            },
+        ),
+    );
+    to_main(&mut game);
+    assert_eq!(
+        game.play_ability(0, 500, 1, Some(2)),
+        Err(GameError::NeedsSupport)
+    );
+    game.players[0].hero_mut(1).unwrap().role = Role::Support;
+    game.play_ability(0, 500, 1, Some(2)).unwrap();
+    assert_eq!(game.hero_status(0, 2), Some(HeroStatus::Active));
+}
+
+#[test]
+fn sealed_heroes_cannot_be_recovered() {
+    let mut game = start_game();
+    add_combatants(&mut game);
+    hand_card(
+        &mut game,
+        0,
+        card(
+            500,
+            MixedCardKind::Ability {
+                genome_cost: 1,
+                effect: AbilityEffect::Seal,
+                heroes: vec![],
+            },
+        ),
+    );
+    hand_card(
+        &mut game,
+        1,
+        card(
+            600,
+            MixedCardKind::Item {
+                effect: ItemEffect::RecoverHero,
+                reaction: false,
+            },
+        ),
+    );
+    to_main(&mut game);
+    game.play_ability(0, 500, 1, Some(101)).unwrap();
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
+    end_turn(&mut game);
+    to_main(&mut game);
+    assert_eq!(
+        game.play_item(1, 600, Some(101)),
+        Err(GameError::HeroUnavailable)
+    );
+}
+
+// -- Rule 6: supply shortage -------------------------------------------------
+
+#[test]
+fn short_supply_lets_the_player_choose_who_goes_without() {
+    let mut game = start_game();
+    for (id, slot) in [(1, 0), (2, 1)] {
+        let mut hungry = take_hero(&mut game, 0, id);
+        hungry.upkeep_cost = 2;
+        place(&mut game, 0, hungry, Role::Attacker, slot);
+    }
+    game.players[0].supply = 3;
+    game.prepare_active_player();
+    assert_eq!(
+        game.upkeep(0),
+        Some(UpkeepView {
+            due: 4,
+            supply: 3,
+            withheld: vec![],
+            owed: 4
+        })
+    );
+    assert!(game.has_available_action(), "the choice blocks auto-advance");
+    assert_eq!(game.advance_phase(), Err(GameError::InsufficientSupply));
+
+    game.withhold_supply(0, 2).unwrap();
+    assert_eq!(game.upkeep(0).unwrap().owed, 2);
+    game.advance_phase().unwrap();
+    assert_eq!(game.phase(), Phase::Main);
+    assert_eq!(game.supply(0), Some(1), "only hero 1 was paid");
+    assert!(!game.players[0].hero(1).unwrap().halved_by_shortage);
+    assert!(game.players[0].hero(2).unwrap().halved_by_shortage);
+}
+
+#[test]
+fn withholding_is_only_for_a_shortage() {
+    let mut game = start_game();
+    place_from_hand(&mut game, 0, 1, Role::Attacker, 0);
+    assert_eq!(game.withhold_supply(0, 1), Err(GameError::WrongPhase));
+}
+
+#[test]
+fn unpaid_heroes_are_halved_then_downed_then_purged() {
+    let mut game = start_game();
+    let mut frontline = take_hero(&mut game, 0, 1).with_supply(0, 1, 0);
+    frontline.attack = 4;
+    place(&mut game, 0, frontline, Role::Attacker, 0);
+    for expected in [Some(HeroStatus::Active), Some(HeroStatus::Down), None] {
+        game.players[0].supply = 0;
+        game.prepare_active_player();
+        game.withhold_supply(0, 1).unwrap();
+        game.settle_upkeep().unwrap();
+        assert_eq!(game.hero_status(0, 1), expected);
+    }
+    assert!(game.in_purgatory(0, 1));
+}
+
+// -- Rule 7 and §12: the commander ----------------------------------------------
+
+#[test]
+fn commander_is_forced_onto_the_frontline_when_nothing_can_be_summoned() {
+    let mut game = start_with(GameConfig {
+        starting_hero_hand: 0,
+        ..config()
+    });
+    game.advance_phase().unwrap();
+    assert_eq!(game.phase(), Phase::Main);
+    let role = game.hero_role(0, 0).expect("commander deployed");
+    assert!(role.is_frontline());
+}
+
+#[test]
+fn commander_must_deploy_after_two_turns_with_an_empty_field() {
+    let mut game = start_game();
+    // Player 0 holds back heroes on turns 1 and 3 (their own turns 1 and 2).
+    for _ in 0..2 {
+        end_turn(&mut game);
+        assert!(!game.commander_deployed(0));
+        end_turn(&mut game);
+    }
+    // Own turn 3: leaving the main phase with an empty field deploys it.
+    assert_eq!(game.turns_taken(0), Some(3));
+    to_main(&mut game);
+    assert!(game.must_deploy_commander(0), "may also be deployed by hand now");
+    game.advance_phase().unwrap();
+    assert!(game.commander_deployed(0));
+    assert!(game.hero_role(0, 0).unwrap().is_frontline());
+}
+
+#[test]
+fn summoning_a_hero_avoids_the_forced_commander() {
+    let mut game = start_game();
+    for _ in 0..2 {
+        end_turn(&mut game);
+        end_turn(&mut game);
+    }
+    to_main(&mut game);
+    game.summon_hero(0, 1, Role::Attacker, None).unwrap();
+    game.advance_phase().unwrap();
+    assert!(!game.commander_deployed(0));
+}
+
+#[test]
+fn forced_commander_deploys_even_without_supply() {
+    let mut game = start_with(GameConfig {
+        starting_hero_hand: 0,
+        ..config()
+    });
+    game.players[0].commander.as_mut().unwrap().summon_cost = 5;
+    game.players[0].supply = 2;
+    game.advance_phase().unwrap();
+    assert!(game.commander_deployed(0));
+    assert_eq!(game.supply(0), Some(0));
+}
+
+#[test]
+fn commander_production_counts_once() {
+    let mut game = start_game();
+    let mut commander = take_hero(&mut game, 0, 0);
+    commander.supply_production = 3;
+    commander.roles = vec![Role::Support];
+    place(&mut game, 0, commander, Role::Support, 0);
+    game.players[0].supply = 0;
+    game.prepare_active_player();
+    assert_eq!(game.supply(0), Some(3));
+}
+
+#[test]
+fn commander_produces_while_off_the_field() {
+    let mut game = start_game();
+    game.players[0].commander.as_mut().unwrap().supply_production = 5;
+    game.players[0].supply = 0;
+    game.prepare_active_player();
+    assert_eq!(game.supply(0), Some(5));
+}
+
+// -- Traits ----------------------------------------------------------------
+
+#[test]
+fn growth_and_bounty_reward_defeats() {
+    let mut game = start_game();
+    let mut wraith = take_hero(&mut game, 0, 1);
+    wraith.traits = vec![HeroTrait::GrowthOnKill {
+        attack: 2,
+        defense: 2,
+    }];
+    place(&mut game, 0, wraith, Role::Attacker, 0);
+    game.players[0].commander.as_mut().unwrap().traits = vec![HeroTrait::KillBounty { supply: 5 }];
+    place_from_hand(&mut game, 1, 101, Role::Attacker, 0);
+    game.players[1].hero_mut(101).unwrap().status = HeroStatus::Down;
+    to_combat(&mut game);
+    let supply = game.supply(0).unwrap();
+    game.attack(0, 1, 101).unwrap();
+    assert!(game.in_purgatory(1, 101));
+    assert_eq!(game.supply(0), Some(supply + 5));
+    assert_eq!(game.hero_attack(0, 1), Some(5));
+    assert_eq!(game.hero_defense(0, 1), Some(4));
+}
+
+#[test]
+fn table_traits_adjust_stats() {
+    let mut game = start_game();
+    let mut george = take_hero(&mut game, 0, 1);
+    george.traits = vec![HeroTrait::AloneDefense { amount: 5 }];
+    place(&mut game, 0, george, Role::Attacker, 0);
+    assert_eq!(game.hero_defense(0, 1), Some(7));
+    place(&mut game, 0, hero(2, Role::Attacker, 3, 2), Role::Attacker, 1);
+    assert_eq!(game.hero_defense(0, 1), Some(2));
+
+    let mut skorvax = hero(3, Role::Attacker, 3, 2);
+    skorvax.race = "Lidérc".into();
+    skorvax.traits = vec![HeroTrait::RaceAttackAura {
+        race: "Lidérc".into(),
+        amount: 4,
+    }];
+    place(&mut game, 0, skorvax, Role::Attacker, 2);
+    assert_eq!(game.hero_attack(0, 3), Some(7), "the aura includes itself");
+    assert_eq!(game.hero_attack(0, 2), Some(3), "other races are unaffected");
+}
+
+#[test]
+fn summon_with_brings_companions() {
+    let mut first = setup(0, mixed_cards());
+    let mut giant = hero(50, Role::Attacker, 9, 9);
+    giant.traits = vec![HeroTrait::SummonWith {
+        heroes: vec![51, 52],
+    }];
+    first.special_heroes = vec![
+        giant,
+        hero(51, Role::Attacker, 2, 2),
+        hero(52, Role::Attacker, 2, 2),
+    ];
+    let mut game = Game::new([first, setup(1, mixed_cards())], config()).unwrap();
+    place_from_hand(&mut game, 0, 1, Role::Attacker, 2);
+    hand_card(
+        &mut game,
+        0,
+        card(
+            700,
+            MixedCardKind::Ability {
+                genome_cost: 1,
+                effect: AbilityEffect::SummonSpecial {
+                    hero: 50,
+                    role: Role::Attacker,
+                },
+                heroes: vec![],
+            },
+        ),
+    );
+    to_main(&mut game);
+    game.play_ability(0, 700, 1, None).unwrap();
+    for id in [50, 51, 52] {
+        assert!(game.hero_role(0, id).is_some(), "special {id} is on the field");
+    }
+    assert_eq!(game.hero_slot(0, 50), Some(0));
+    assert_eq!(game.hero_slot(0, 51), Some(1));
+    assert_eq!(game.hero_slot(0, 52), Some(3));
+}
+
+#[test]
+fn special_hero_can_only_enter_play_through_ability_effect() {
+    let mut first = setup(0, mixed_cards());
+    first.special_heroes = vec![hero(50, Role::Support, 0, 1)];
+    let mut game = Game::new([first, setup(1, mixed_cards())], config()).unwrap();
+    hand_card(
+        &mut game,
+        0,
+        card(
+            700,
+            MixedCardKind::Ability {
+                genome_cost: 1,
+                effect: AbilityEffect::SummonSpecial {
+                    hero: 50,
+                    role: Role::Support,
+                },
+                heroes: vec![],
+            },
+        ),
+    );
+    to_main(&mut game);
+    game.summon_hero(0, 1, Role::Attacker, None).unwrap();
+    game.play_ability(0, 700, 1, None).unwrap();
+    assert_eq!(game.hero_role(0, 50), Some(Role::Support));
+    assert_eq!(game.hero_genome(0, 1), Some(2));
+    assert_eq!(
+        game.summon_hero(0, 50, Role::Support, None),
+        Err(GameError::UnknownHero(50))
+    );
+}
+
+#[test]
+fn equipment_only_fits_its_heroes() {
+    let mut game = start_game();
+    place_from_hand(&mut game, 0, 1, Role::Attacker, 0);
+    hand_card(
+        &mut game,
+        0,
+        card(
+            800,
+            MixedCardKind::Equipment {
+                attack_bonus: 4,
+                defense_bonus: 0,
+                heroes: vec![2],
+            },
+        ),
+    );
+    to_main(&mut game);
+    assert_eq!(game.equip(0, 800, 1), Err(GameError::WrongHero));
+}
+
+// -- Hero abilities --------------------------------------------------------
+
+/// A game where player 0's hero 1 and player 1's hero 101 are on the
+/// field as attackers (3 atk / 2 def), with the bundled ability catalog.
+fn ability_game(own: &[&str], enemy: &[&str]) -> Game {
+    let mut game = start_game();
+    game.set_hero_abilities(
+        hero_abilities::parse_catalog(include_str!("../../data/abilities.yaml")).unwrap(),
+    )
+    .unwrap();
+    let mut mine = take_hero(&mut game, 0, 1);
+    mine.abilities = own.iter().map(|id| id.to_string()).collect();
+    place(&mut game, 0, mine, Role::Attacker, 0);
+    let mut theirs = take_hero(&mut game, 1, 101);
+    theirs.abilities = enemy.iter().map(|id| id.to_string()).collect();
+    place(&mut game, 1, theirs, Role::Attacker, 0);
+    game
+}
+
+#[test]
+fn abilities_spend_genome_and_need_enough_of_it() {
+    let mut game = ability_game(&["shield"], &[]);
+    to_main(&mut game);
+    game.players[0].hero_mut(1).unwrap().genome = 0;
+    assert!(!game.can_use_hero_ability(0, 1, 0));
+    assert_eq!(
+        game.use_hero_ability(0, 1, 0, None),
+        Err(GameError::InsufficientGenome)
+    );
+    game.players[0].hero_mut(1).unwrap().genome = 2;
+    game.use_hero_ability(0, 1, 0, None).unwrap();
+    assert_eq!(game.hero_genome(0, 1), Some(1));
+}
+
+#[test]
+fn reaction_without_genome_does_not_fire() {
+    let mut game = ability_game(&[], &["graze"]);
+    game.players[1].hero_mut(101).unwrap().genome = 0;
+    to_combat(&mut game);
+    game.attack(0, 1, 101).unwrap();
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
+}
+
+#[test]
+fn ability_cost_must_be_below_hero_max_genome() {
+    let mut game = start_game();
+    let hero = game.players[0]
+        .hero_hand
+        .iter_mut()
+        .find(|h| h.id == 1)
+        .unwrap();
+    hero.abilities = vec!["shield".into()];
+    hero.genome = 1;
+    let error = game
+        .set_hero_abilities(
+            hero_abilities::parse_catalog(include_str!("../../data/abilities.yaml")).unwrap(),
+        )
+        .unwrap_err();
+    assert!(matches!(error, GameError::InvalidSetup(message) if message.contains("max genome")));
+}
+
+#[test]
+fn unknown_ability_reference_is_rejected() {
+    let mut game = start_game();
+    game.players[0]
+        .hero_hand
+        .iter_mut()
+        .find(|h| h.id == 1)
+        .unwrap()
+        .abilities = vec!["nope".into()];
+    let error = game.set_hero_abilities(Catalog::new()).unwrap_err();
+    assert!(matches!(error, GameError::InvalidSetup(message) if message.contains("nope")));
+}
+
+#[test]
+fn shield_lasts_through_the_opponents_next_turn_and_is_once_per_turn() {
+    let mut game = ability_game(&["shield"], &[]);
+    to_main(&mut game);
+    game.use_hero_ability(0, 1, 0, None).unwrap();
+    assert_eq!(game.hero_defense(0, 1), Some(5));
+    assert_eq!(
+        game.use_hero_ability(0, 1, 0, None),
+        Err(GameError::AbilityAlreadyUsed)
+    );
+    end_turn(&mut game);
+    assert_eq!(game.active_player(), 1);
+    assert_eq!(game.hero_defense(0, 1), Some(5), "still up on the opponent's turn");
+    end_turn(&mut game);
+    assert_eq!(game.active_player(), 0);
+    assert_eq!(game.hero_defense(0, 1), Some(2), "gone once their turn ended");
+}
+
+#[test]
+fn end_of_turn_buffs_expire_when_the_turn_ends() {
+    let mut game = ability_game(&[], &[]);
+    game.set_phase(Phase::Main);
+    game.apply_effect(
+        0,
+        1,
+        Effect::Modify {
+            stat: Stat::Attack,
+            amount: 2,
+            duration: Duration::EndOfTurn,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(game.hero_attack(0, 1), Some(5));
+    end_turn(&mut game);
+    assert_eq!(game.hero_attack(0, 1), Some(3));
+}
+
+#[test]
+fn second_player_can_use_abilities_on_their_turn() {
+    let mut game = ability_game(&[], &["shield"]);
+    game.active_player = 1;
+    game.phase = Phase::Main;
+    game.use_hero_ability(1, 101, 0, None).unwrap();
+    assert_eq!(game.hero_defense(1, 101), Some(5));
+}
+
+#[test]
+fn hammer_downs_a_weaker_target_and_needs_one() {
+    let mut game = ability_game(&["hammer"], &[]);
+    to_main(&mut game);
+    assert_eq!(
+        game.use_hero_ability(0, 1, 0, None),
+        Err(GameError::InvalidTarget)
+    );
+    assert_eq!(
+        game.use_hero_ability(0, 1, 0, Some(1)),
+        Err(GameError::InvalidTarget),
+        "own heroes are not opponents"
+    );
+    game.use_hero_ability(0, 1, 0, Some(101)).unwrap();
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
+}
+
+#[test]
+fn revive_brings_a_downed_ally_back_from_the_support_zone() {
+    let mut game = ability_game(&["revive"], &[]);
+    place(&mut game, 0, hero(2, Role::Attacker, 3, 2), Role::Attacker, 1);
+    to_main(&mut game);
+    game.players[0].hero_mut(2).unwrap().status = HeroStatus::Down;
+    assert_eq!(
+        game.use_hero_ability(0, 1, 0, Some(2)),
+        Err(GameError::NeedsSupport),
+        "a frontline hero can't revive"
+    );
+    game.players[0].hero_mut(1).unwrap().role = Role::Support;
+    game.players[0].hero_mut(2).unwrap().status = HeroStatus::Active;
+    assert_eq!(
+        game.use_hero_ability(0, 1, 0, Some(2)),
+        Err(GameError::HeroUnavailable),
+        "only downed heroes can be revived"
+    );
+    game.players[0].hero_mut(2).unwrap().status = HeroStatus::Down;
+    game.use_hero_ability(0, 1, 0, Some(2)).unwrap();
+    assert_eq!(game.hero_status(0, 2), Some(HeroStatus::Active));
+}
+
+#[test]
+fn hero_abilities_are_spent_by_a_role_change() {
+    let mut game = ability_game(&["shield"], &[]);
+    game.players[0].hero_mut(1).unwrap().definition.roles = vec![Role::Attacker, Role::Defender];
+    to_main(&mut game);
+    game.change_role(0, 1, Role::Defender, None).unwrap();
+    assert_eq!(
+        game.use_hero_ability(0, 1, 0, None),
+        Err(GameError::HeroActed)
+    );
+}
+
+#[test]
+fn reactions_cannot_be_activated() {
+    let mut game = ability_game(&["graze"], &[]);
+    to_main(&mut game);
+    assert_eq!(
+        game.use_hero_ability(0, 1, 0, None),
+        Err(GameError::AbilityNotActivatable)
+    );
+}
+
+#[test]
+fn graze_dodges_one_attack_per_turn() {
+    let mut game = ability_game(&[], &["graze"]);
+    place(&mut game, 0, hero(2, Role::Attacker, 3, 2), Role::Attacker, 1);
+    to_combat(&mut game);
+    game.attack(0, 1, 101).unwrap();
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Active));
+    assert!(game.events().iter().any(|event| matches!(
+        event,
+        GameEvent::AttackDodged {
+            hero: 101,
+            attacker: 1,
+            ..
+        }
+    )));
+    // The reaction is spent: the second attack lands.
+    game.attack(0, 2, 101).unwrap();
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
+}
+
+#[test]
+fn counter_dodges_and_strikes_back() {
+    let mut game = ability_game(&[], &["counter"]);
+    game.players[0].hero_mut(1).unwrap().definition.defense = 1;
+    to_combat(&mut game);
+    game.attack(0, 1, 101).unwrap();
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Active));
+    // 2 damage against defense 1 downs the attacker.
+    assert_eq!(game.hero_status(0, 1), Some(HeroStatus::Down));
+}
+
+// -- Bundled data ----------------------------------------------------------
+
+fn bundled(config: GameConfig) -> Game {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut game = Game::from_yaml_files(
+        root.join("data/cards.yaml"),
+        root.join("data/decks.yaml"),
+        config,
+    )
+    .unwrap();
+    game.load_hero_abilities(root.join("data/abilities.yaml"))
+        .unwrap();
+    game
+}
+
+#[test]
+fn bundled_decks_load_with_the_sample_cards() {
+    let game = bundled(GameConfig {
+        first_player: Some(0),
+        ..GameConfig::default()
+    });
+    let expected_commanders = [1, 101];
+    for player in 0..2 {
+        assert_eq!(game.hand(player).unwrap().len(), 4);
+        assert_eq!(game.deck_size(player), Some(MIXED_DECK_SIZE - 4));
+        assert_eq!(game.hero_hand(player).unwrap().len(), 3);
+        assert_eq!(game.commander_id(player), Some(expected_commanders[player]));
+        assert!(!game.commander_deployed(player));
+        let state = &game.players[player];
+        let ids: HashSet<_> = state
+            .hand
+            .iter()
+            .chain(&state.mixed_deck)
+            .map(|card| card.id)
+            .collect();
+        assert_eq!(ids.len(), MIXED_DECK_SIZE, "copies get their own ids");
+    }
+}
+
+#[test]
+fn bundled_cards_reference_real_heroes() {
+    let game = bundled(GameConfig {
+        first_player: Some(0),
+        ..GameConfig::default()
+    });
+    for player in 0..2 {
+        let state = &game.players[player];
+        for card in state.hand.iter().chain(&state.mixed_deck) {
+            let heroes = match &card.kind {
+                MixedCardKind::Ability { heroes, .. } | MixedCardKind::Equipment { heroes, .. } => {
+                    heroes
+                }
+                MixedCardKind::Item { .. } => continue,
+            };
+            for id in heroes {
+                // Specials too: their cards may name a special form.
+                assert!(
+                    game.hero_definition(player, *id).is_some()
+                        || game.hero_definition(1 - player, *id).is_some(),
+                    "{} names unknown hero {id}",
+                    card.name
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn yaml_deck_rejects_card_ids_missing_from_catalog() {
+    let cards_yaml = "heroes: [{id: 1, name: First, roles: [defender], attack: 1, defense: 1, genome: 1, summon_cost: 0, upkeep_cost: 0, supply_production: 0}, {id: 2, name: Second, roles: [defender], attack: 1, defense: 1, genome: 1, summon_cost: 0, upkeep_cost: 0, supply_production: 0}]";
+    let decks_yaml = "players: [{commander: 1, hero_ids: [1], card_ids: [999]}, {commander: 2, hero_ids: [2], card_ids: []}]";
+
+    let error = Game::from_yaml_strs(cards_yaml, decks_yaml, config()).unwrap_err();
+    assert!(
+        matches!(&error, GameError::InvalidSetup(message) if message.contains("unknown card id 999")),
+        "unexpected error: {error:?}"
+    );
+}
+
+#[test]
+fn yaml_deck_requires_commander_to_be_in_hero_roster() {
+    let cards_yaml = "heroes: [{id: 1, name: First, roles: [defender], attack: 1, defense: 1, genome: 1, summon_cost: 0, upkeep_cost: 0, supply_production: 0}, {id: 2, name: Second, roles: [defender], attack: 1, defense: 1, genome: 1, summon_cost: 0, upkeep_cost: 0, supply_production: 0}]";
+    let decks_yaml = "players: [{commander: 1, hero_ids: [], card_ids: []}, {commander: 2, hero_ids: [2], card_ids: []}]";
+
+    let error = Game::from_yaml_strs(cards_yaml, decks_yaml, config()).unwrap_err();
+    assert!(matches!(
+            error,
+            GameError::InvalidSetup(message) if message.contains("commander id 1 must be included in hero_ids")
+    ));
+}
