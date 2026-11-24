@@ -335,8 +335,9 @@ struct HeroInstance {
     shortage_stage: u8,
     halved_by_shortage: bool,
     equipment: Option<EquipmentState>,
-    /// Stat changes from abilities.
-    modifiers: Vec<(Stat, i32, Duration)>,
+    /// Stat changes from abilities, with the last turn they apply in
+    /// (`None` = permanent).
+    modifiers: Vec<(Stat, i32, Option<u32>)>,
     /// Abilities used since this hero's owner last prepared.
     used_abilities: Vec<String>,
 }
@@ -702,9 +703,10 @@ impl Game {
                 self.auto_deploy_commander();
             }
             Phase::End => {
+                let ending = self.turn;
                 for hero in self.players.iter_mut().flat_map(|p| p.field.iter_mut()) {
                     hero.modifiers
-                        .retain(|(_, _, duration)| *duration != Duration::EndOfTurn);
+                        .retain(|(_, _, last_turn)| last_turn.is_none_or(|last| last > ending));
                 }
                 let player = self.active_player;
                 if let Some(card) = self.players[player].draw_one() {
@@ -1399,11 +1401,20 @@ impl Game {
                 .chain(state.special_reserve.values())
                 .chain(state.field.iter().map(|hero| &hero.definition));
             for hero in heroes {
-                if let Some(missing) = hero.abilities.iter().find(|id| !catalog.contains_key(*id)) {
-                    return Err(GameError::InvalidSetup(format!(
-                        "hero {} has unknown ability `{missing}`",
-                        hero.name
-                    )));
+                for id in &hero.abilities {
+                    let Some(ability) = catalog.get(id) else {
+                        return Err(GameError::InvalidSetup(format!(
+                            "hero {} has unknown ability `{id}`",
+                            hero.name
+                        )));
+                    };
+                    // Free abilities are fine even on a hero with no genome.
+                    if ability.genome_cost > 0 && ability.genome_cost >= hero.genome {
+                        return Err(GameError::InvalidSetup(format!(
+                            "ability `{id}` costs {} genome, which must be less than {}'s max genome ({})",
+                            ability.genome_cost, hero.name, hero.genome
+                        )));
+                    }
                 }
             }
         }
@@ -1466,6 +1477,9 @@ impl Game {
         if hero.used_abilities.contains(&id) {
             return Err(GameError::AbilityAlreadyUsed);
         }
+        if hero.genome < ability.genome_cost {
+            return Err(GameError::InsufficientGenome);
+        }
 
         // Validate the chosen target before changing anything.
         let target = match (ability.chosen_target(), target_id) {
@@ -1501,11 +1515,11 @@ impl Game {
             (Some(Target::AttackingOpponent), Some(_)) => return Err(GameError::InvalidTarget),
         };
 
-        self.players[player]
+        let hero = self.players[player]
             .hero_mut(hero_id)
-            .expect("hero was checked")
-            .used_abilities
-            .push(id.clone());
+            .expect("hero was checked");
+        hero.genome -= ability.genome_cost;
+        hero.used_abilities.push(id.clone());
         self.events.push(GameEvent::HeroAbilityUsed {
             player,
             hero: hero_id,
@@ -1535,17 +1549,18 @@ impl Game {
         let reaction = hero.definition.abilities.iter().find_map(|id| {
             let ability = self.hero_abilities.get(id)?;
             (ability.trigger == Trigger::Reaction(Event::Attack)
-                && !hero.used_abilities.contains(id))
+                && !hero.used_abilities.contains(id)
+                && hero.genome >= ability.genome_cost)
             .then(|| ability.clone())
         });
         let Some(ability) = reaction else {
             return Ok(false);
         };
-        self.players[defender]
+        let hero = self.players[defender]
             .hero_mut(defender_id)
-            .expect("hero was checked")
-            .used_abilities
-            .push(ability.id.clone());
+            .expect("hero was checked");
+        hero.genome -= ability.genome_cost;
+        hero.used_abilities.push(ability.id.clone());
         self.events.push(GameEvent::HeroAbilityUsed {
             player: defender,
             hero: defender_id,
@@ -1589,11 +1604,23 @@ impl Game {
                 amount,
                 duration,
             } => {
+                // Turns alternate, so the opponent's next turn is the next
+                // turn number if it's currently this player's turn.
+                let opponents_next = if self.active_player == player {
+                    self.turn + 1
+                } else {
+                    self.turn + 2
+                };
+                let last_turn = match duration {
+                    Duration::Instant | Duration::EndOfTurn => Some(self.turn),
+                    Duration::EndOfOpponentsNextTurn => Some(opponents_next),
+                    Duration::Permanent => None,
+                };
                 self.players[player]
                     .hero_mut(source_id)
                     .ok_or(GameError::UnknownHero(source_id))?
                     .modifiers
-                    .push((stat, amount, duration));
+                    .push((stat, amount, last_turn));
                 Ok(())
             }
             Effect::Damage { amount, .. } => {
@@ -1836,13 +1863,63 @@ impl Game {
         })
     }
 
+    /// Whether the hero's `index`-th ability can be used right now, with at
+    /// least one choice of target.
+    pub fn can_use_hero_ability(&self, player: PlayerId, hero: HeroId, index: usize) -> bool {
+        // Cheap checks first; the full dry run clones the game per target.
+        if self.ensure_action(player, &[Phase::Main, Phase::Combat]).is_err() {
+            return false;
+        }
+        let Some(instance) = self.players[player].hero(hero) else {
+            return false;
+        };
+        let Some(ability) = instance
+            .definition
+            .abilities
+            .get(index)
+            .and_then(|id| self.hero_abilities.get(id))
+        else {
+            return false;
+        };
+        if ability.trigger != Trigger::Activated
+            || instance.used_abilities.contains(&ability.id)
+            || instance.genome < ability.genome_cost
+        {
+            return false;
+        }
+        std::iter::once(None)
+            .chain(
+                self.field_ids(player)
+                    .into_iter()
+                    .chain(self.field_ids(1 - player))
+                    .map(Some),
+            )
+            .any(|target| {
+                self.can_perform(
+                    player,
+                    Action::UseHeroAbility {
+                        hero,
+                        ability: index,
+                        target,
+                    },
+                )
+            })
+    }
+
+    fn any_hero_ability_usable(&self, player: PlayerId) -> bool {
+        self.players[player].field.iter().any(|hero| {
+            (0..hero.definition.abilities.len())
+                .any(|index| self.can_use_hero_ability(player, hero.definition.id, index))
+        })
+    }
+
     /// Whether the active player has any legal action in the current phase.
     pub fn has_available_action(&self) -> bool {
         let player = self.active_player;
         if self.ensure_running().is_err() {
             return false;
         }
-        if !self.playable_cards(player).is_empty() {
+        if !self.playable_cards(player).is_empty() || self.any_hero_ability_usable(player) {
             return true;
         }
         let state = &self.players[player];
@@ -2164,6 +2241,43 @@ mod tests {
     }
 
     #[test]
+    fn abilities_spend_genome_and_need_enough_of_it() {
+        let mut game = ability_game(&["shield"], &[]);
+        to_main(&mut game);
+        game.players[0].hero_mut(1).unwrap().genome = 0;
+        assert!(!game.can_use_hero_ability(0, 1, 0));
+        assert_eq!(
+            game.use_hero_ability(0, 1, 0, None),
+            Err(GameError::InsufficientGenome)
+        );
+        game.players[0].hero_mut(1).unwrap().genome = 2;
+        game.use_hero_ability(0, 1, 0, None).unwrap();
+        assert_eq!(game.hero_genome(0, 1), Some(1));
+    }
+
+    #[test]
+    fn reaction_without_genome_does_not_fire() {
+        let mut game = ability_game(&[], &["graze"]);
+        game.players[1].hero_mut(101).unwrap().genome = 0;
+        to_combat(&mut game);
+        game.attack(0, 1, 101).unwrap();
+        assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
+    }
+
+    #[test]
+    fn ability_cost_must_be_below_hero_max_genome() {
+        let mut game = start_game();
+        game.players[0].hero_reserve.get_mut(&1).unwrap().abilities = vec!["shield".into()];
+        game.players[0].hero_reserve.get_mut(&1).unwrap().genome = 1;
+        let error = game
+            .set_hero_abilities(
+                hero_abilities::parse_catalog(include_str!("../data/abilities.yaml")).unwrap(),
+            )
+            .unwrap_err();
+        assert!(matches!(error, GameError::InvalidSetup(message) if message.contains("max genome")));
+    }
+
+    #[test]
     fn unknown_ability_reference_is_rejected() {
         let mut game = start_game();
         game.players[0].hero_reserve.get_mut(&1).unwrap().abilities = vec!["nope".into()];
@@ -2171,8 +2285,15 @@ mod tests {
         assert!(matches!(error, GameError::InvalidSetup(message) if message.contains("nope")));
     }
 
+    fn end_turn(game: &mut Game) {
+        while game.phase() != Phase::End {
+            game.advance_phase().unwrap();
+        }
+        game.advance_phase().unwrap();
+    }
+
     #[test]
-    fn shield_raises_defense_until_end_of_turn_once_per_turn() {
+    fn shield_lasts_through_the_opponents_next_turn_and_is_once_per_turn() {
         let mut game = ability_game(&["shield"], &[]);
         to_main(&mut game);
         game.use_hero_ability(0, 1, 0, None).unwrap();
@@ -2181,10 +2302,32 @@ mod tests {
             game.use_hero_ability(0, 1, 0, None),
             Err(GameError::AbilityAlreadyUsed)
         );
-        game.advance_phase().unwrap(); // combat
-        game.advance_phase().unwrap(); // end
-        game.advance_phase().unwrap(); // next turn
-        assert_eq!(game.hero_defense(0, 1), Some(2));
+        end_turn(&mut game);
+        assert_eq!(game.active_player(), 1);
+        assert_eq!(game.hero_defense(0, 1), Some(5), "still up on the opponent's turn");
+        end_turn(&mut game);
+        assert_eq!(game.active_player(), 0);
+        assert_eq!(game.hero_defense(0, 1), Some(2), "gone once their turn ended");
+    }
+
+    #[test]
+    fn end_of_turn_buffs_expire_when_the_turn_ends() {
+        let mut game = ability_game(&[], &[]);
+        game.set_phase(Phase::Main);
+        game.apply_effect(
+            0,
+            1,
+            Effect::Modify {
+                stat: Stat::Attack,
+                amount: 2,
+                duration: Duration::EndOfTurn,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(game.hero_attack(0, 1), Some(5));
+        end_turn(&mut game);
+        assert_eq!(game.hero_attack(0, 1), Some(3));
     }
 
     #[test]

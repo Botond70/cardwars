@@ -42,6 +42,12 @@ button { font: inherit; }
 .auto-advance-note { color: #8fc98a; opacity: .8; }
 .winner-note { color: var(--brass); font-weight: 500; }
 
+.restart-control { display: flex; align-items: center; gap: 5px; font: 8px var(--mono); letter-spacing: .8px; }
+.restart-button { height: 22px; padding: 0 8px; border: 1px solid var(--line); background: rgba(23,35,28,.76); color: #c9d0c4; font: 8px var(--mono); letter-spacing: .8px; cursor: pointer; }
+.restart-button:hover { border-color: rgba(211,182,117,.5); color: var(--brass); }
+.restart-question { color: #e0907f; }
+.restart-confirm { border-color: rgba(217,114,95,.6); background: rgba(164,69,52,.25); color: #f0c2b6; }
+.restart-confirm:hover { background: #a44534; border-color: #a44534; color: #fff; }
 .zoom-control { display: flex; align-items: center; gap: 5px; font-family: var(--mono); }
 .zoom-control input[type=range] { width: 110px; accent-color: var(--brass); cursor: pointer; }
 .zoom-button, .zoom-readout { min-width: 22px; height: 22px; padding: 0 6px; border: 1px solid var(--line); background: rgba(23,35,28,.76); color: var(--brass); font: 10px var(--mono); cursor: pointer; }
@@ -167,7 +173,8 @@ button { font: inherit; }
 /* Reserve heroes */
 .reserve-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .reserve-hero { min-width: 220px; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid rgba(211,182,117,.13); background: rgba(35,62,46,.45); font: 7px var(--mono); letter-spacing: .8px; transition: border-color .15s, box-shadow .15s, transform .15s; }
-.reserve-portrait { width: 34px; height: 34px; flex: 0 0 34px; border: 1px solid rgba(211,182,117,.4); border-radius: 50%; object-fit: cover; }
+.reserve-portrait { width: 34px; height: 34px; flex: 0 0 34px; border: 1px solid rgba(211,182,117,.4); border-radius: 50%; object-fit: cover; cursor: zoom-in; transition: border-color .15s, box-shadow .15s; }
+.reserve-portrait:hover { border-color: var(--brass); box-shadow: 0 0 0 2px rgba(211,182,117,.25); }
 .reserve-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .reserve-name { color: #e0e3d8; font-family: 'DM Sans', sans-serif; font-size: 9px; letter-spacing: 0; }
 .reserve-role { color: #95a296; font-size: 6px; }
@@ -213,4 +220,84 @@ button { font: inherit; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+
+/* --- Hero abilities: card button, hover list, revealed buttons ------------ */
+/* Ability states: ready (usable now), armed (reaction waiting), spent, blocked. */
+.ability-ready { --ability-color: #4fa862; }
+.ability-armed { --ability-color: #5b8fd6; }
+.ability-spent { --ability-color: #8a8f86; }
+.ability-blocked { --ability-color: #b0685a; }
+
+.hero-abilities { position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px; margin-top: 5px; }
+.abilities-button { border-color: rgba(152,118,56,.5); background: rgba(164,143,82,.14); color: #7a5e27; }
+.abilities-button:hover:not(:disabled) { background: rgba(164,143,82,.28); border-color: #987638; }
+.hero-abilities.open .abilities-button { background: #987638; color: var(--paper); }
+
+/* Hover list: floats over the card above the button. */
+.ability-popover { display: none; position: absolute; bottom: calc(100% + 4px); left: -6px; right: -6px; z-index: 10; padding: 5px; border: 1px solid rgba(211,182,117,.5); border-radius: 3px; background: #1b2a21; box-shadow: 0 8px 20px rgba(0,0,0,.45); pointer-events: none; }
+.hero-abilities:hover .ability-popover { display: flex; flex-direction: column; gap: 5px; }
+.ability-popover-row p { margin: 2px 0 0 9px; color: #b9c2b5; font: 400 7px/1.3 'DM Sans', sans-serif; }
+.ability-popover-head { display: flex; align-items: center; gap: 4px; }
+.ability-popover-head strong { color: #f1ecdf; font: 600 8px 'DM Sans', sans-serif; }
+.ability-popover-cost { margin-left: auto; color: var(--brass); font: 500 5px var(--mono); letter-spacing: .5px; }
+.ability-popover-state { margin-left: 4px; color: var(--ability-color); font: 500 5px var(--mono); letter-spacing: .5px; }
+.ability-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--ability-color); }
+
+/* Revealed buttons, colored by state. */
+.ability-buttons { display: flex; flex-direction: column; align-self: stretch; gap: 3px; }
+.ability-button { padding: 3px 6px; border: 1px solid var(--ability-color); border-radius: 2px; background: color-mix(in srgb, var(--ability-color) 14%, transparent); color: color-mix(in srgb, var(--ability-color) 70%, #1c2822); font: 500 7px var(--mono); letter-spacing: .6px; cursor: pointer; white-space: nowrap; }
+.ability-button.ability-ready { background: var(--ability-color); color: #fff; animation: ability-ready-glow 1.6s ease-in-out infinite; }
+.ability-button.ability-ready:hover { filter: brightness(1.12); }
+.ability-button:disabled { cursor: default; }
+.ability-button.ability-spent { opacity: .6; }
+@keyframes ability-ready-glow { 50% { box-shadow: 0 0 8px 1px color-mix(in srgb, var(--ability-color) 70%, transparent); } }
+
+/* --- Hero inspector: full-height card left, details right ----------------- */
+.inspector-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 3vh 3vw; background: rgba(6,11,8,.82); backdrop-filter: blur(3px); }
+.inspector { height: 100%; max-width: 100%; display: flex; gap: 3vw; align-items: stretch; }
+.inspector-card { position: relative; height: 100%; aspect-ratio: 5 / 7; max-width: 46vw; flex: none; display: flex; flex-direction: column; padding: 2.4vh 2.2vh; border: 1px solid #c9c4b5; border-radius: 1.2vh; background: var(--paper); color: var(--ink); box-shadow: 0 2vh 6vh rgba(0,0,0,.55); font-size: 1.6vh; overflow: hidden; }
+.inspector-card.inspector-commander { border-color: #ddc587; background: linear-gradient(150deg, #f3eddf, #e5dbc2); }
+.inspector-card[class*="role-"]::before { content: ""; position: absolute; top: -1px; right: -1px; border-top: 9vh solid var(--role-color); border-left: 9vh solid transparent; pointer-events: none; }
+.inspector-card-topline { display: flex; justify-content: space-between; padding-right: 7vh; color: #70756a; font: 1.4vh var(--mono); letter-spacing: .15vh; }
+.inspector-portrait { width: 58%; aspect-ratio: 1; display: block; margin: 2.5vh auto 2vh; border: .3vh solid rgba(38,63,46,.45); border-radius: 50%; object-fit: cover; }
+.inspector-commander .inspector-portrait { border-color: #ac9253; }
+.inspector-card h2 { margin: 0; text-align: center; color: #1d2b22; font: 600 4.6vh/1.1 'Playfair Display', Georgia, serif; }
+.inspector-card-meta { display: flex; justify-content: space-between; margin-top: 1.4vh; color: #687267; font: 1.5vh var(--mono); letter-spacing: .15vh; }
+.inspector-card-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.4vh; margin-top: 2vh; padding-top: 1.6vh; border-top: 1px solid rgba(35,51,39,.2); }
+.inspector-card-stats .hero-stat { font-size: 1.5vh; }
+.inspector-card-stats .hero-stat strong { font-size: 2.6vh; }
+.inspector-card .hero-equipment { margin-top: 1.6vh; padding: .8vh; font-size: 1.5vh; }
+.inspector-card-abilities { margin: auto 0 0; padding: 1.4vh 0 0; border-top: 1px solid rgba(35,51,39,.2); list-style: none; color: #6d5a2c; font: 500 1.7vh var(--mono); letter-spacing: .1vh; }
+.inspector-card-abilities li { display: flex; justify-content: space-between; }
+.inspector-card-abilities li + li { margin-top: .6vh; }
+.inspector-card.is-down { filter: grayscale(.7); }
+.inspector-card.is-purged { filter: grayscale(1); opacity: .6; }
+
+.inspector-details { position: relative; width: min(560px, 44vw); overflow: auto; padding: 3vh 3vh 3vh 3.2vh; border: 1px solid rgba(211,182,117,.35); background: rgba(22,34,27,.97); }
+.inspector-close { top: 12px; right: 12px; }
+.inspector-eyebrow { margin: 0; color: var(--brass); font: 500 10px var(--mono); letter-spacing: 1.5px; }
+.inspector-details h1 { margin: 6px 0 2px; color: #f1ecdf; font: 600 34px/1.1 'Playfair Display', Georgia, serif; }
+.inspector-roles { margin: 0 0 18px; color: var(--muted); font: 500 10px var(--mono); letter-spacing: 1px; }
+.inspector-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; margin: 0 0 22px; }
+.inspector-facts div { padding: 8px 10px; border: 1px solid var(--line); background: rgba(12,25,18,.5); }
+.inspector-facts dt { color: var(--muted); font: 500 8px var(--mono); letter-spacing: 1px; text-transform: uppercase; }
+.inspector-facts dd { margin: 3px 0 0; color: #f1ecdf; font-size: 16px; }
+.inspector-facts small { margin-left: 6px; color: var(--muted); font-size: 10px; }
+.inspector-details h3 { margin: 0 0 10px; color: var(--brass); font: 500 10px var(--mono); letter-spacing: 1.5px; }
+.inspector-empty { color: var(--muted); font-size: 13px; }
+.inspector-ability { margin-bottom: 10px; padding: 12px 14px; border: 1px solid var(--line); border-left: 3px solid var(--ability-color); background: rgba(12,25,18,.5); }
+.inspector-ability-head { display: flex; align-items: baseline; gap: 10px; }
+.inspector-ability-head strong { color: #f1ecdf; font: 600 18px 'Playfair Display', Georgia, serif; }
+.inspector-ability-kind { padding: 2px 6px; border: 1px solid var(--line); color: var(--brass); font: 500 8px var(--mono); letter-spacing: 1px; text-transform: uppercase; }
+.inspector-ability-cost { margin-left: auto; color: var(--brass); font: 500 9px var(--mono); letter-spacing: 1px; }
+.inspector-ability-text { margin: 8px 0 10px; color: #d6dccf; font-size: 14px; line-height: 1.45; }
+.inspector-ability-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); font: 9px var(--mono); letter-spacing: .5px; }
+.inspector-ability .ability-button { padding: 6px 14px; font-size: 9px; color: color-mix(in srgb, var(--ability-color) 80%, #fff); }
+.inspector-ability .ability-button.ability-ready { color: #fff; }
+
+@media (max-width: 760px) {
+  .inspector { flex-direction: column; align-items: center; overflow: auto; }
+  .inspector-card { height: 70vh; max-width: 90vw; }
+  .inspector-details { width: 100%; overflow: visible; }
 }

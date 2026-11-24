@@ -1,24 +1,30 @@
 - ability:
     name: "Sample"
     description: "|attr_card_name| |gains| |attr_atk:{+1} attack| and |attr_def:{+2} defense| |duration:until end of turn|."
+    genome: 3
     type: "buff"
 - hammer:
     name: "Hammer"
     description: "|attr_card_name| |deals| |damage:{3} damage| to |target:a target {opponent}| |duration:{instant}ly|."
+    genome: 1
     type: "damage"
 - shield:
     name: "Shield"
-    description: "|attr_card_name| |gains| |attr_def:{+3} defense| |duration:until end of turn|."
+    description: "|attr_card_name| |gains| |attr_def:{+3} defense| |duration:until the end of the opponent's next turn|."
+    genome: 1
     type: "buff"
 - revive:
     name: "Revive"
     description: "|attr_card_name| |revives| |target:a downed {ally}| |duration:{instant}ly|."
+    genome: 1
     type: "revive"
 - graze:
     name: "Graze"
     description: "|attr_card_name| |dodges| an incoming |event:attack| |duration:as a {reaction}|."
+    genome: 1
     type: "reaction"
 - counter:
     name: "Counter"
     description: "|attr_card_name| |dodges| an incoming |event:attack| |duration:as a {reaction}|, and |condition:if the dodge is successful|, |attr_card_name| |deals| |damage:{2} damage| to |target:the {attacking_opponent}|."
+    genome: 0
     type: "reaction"

@@ -7,6 +7,7 @@ use gemknight::game::{
     AbilityEffect, Action, CardId, Game, GameConfig, GameError, HeroDefinition, HeroId, HeroStatus,
     ItemEffect, MixedCard, MixedCardKind, Phase, PlayerId, Role, ZONE_CAPACITY,
 };
+use gemknight::hero_abilities::Trigger;
 use gemknight::portraits::portrait_uri;
 
 const CSS: &str = include_str!("style.css");
@@ -64,6 +65,8 @@ enum Held {
     Placing(HeroId),
     /// A hero on the field, about to attack an enemy.
     Hero(HeroId),
+    /// A hero ability that needs a target (index into the hero's abilities).
+    HeroAbility { hero: HeroId, ability: usize },
 }
 
 /// A place something can be dropped on.
@@ -99,6 +102,13 @@ fn resolve(game: &Game, player: PlayerId, held: Held, spot: Spot) -> Option<Step
         },
         (Held::Hero(attacker), Spot::Enemy(target)) => {
             Step::Do(Action::Attack { attacker, target })
+        }
+        (Held::HeroAbility { hero, ability }, Spot::Own(target) | Spot::Enemy(target)) => {
+            Step::Do(Action::UseHeroAbility {
+                hero,
+                ability,
+                target: Some(target),
+            })
         }
         (
             Held::Card {
@@ -224,6 +234,10 @@ struct Table {
     message: Signal<Option<String>>,
     drop_handled: Signal<bool>,
     dock: Signal<Option<DockTab>>,
+    /// The hero shown in the full-screen inspector: (owner, hero).
+    inspect: Signal<Option<(PlayerId, HeroId)>>,
+    /// The hero card whose ability buttons are revealed: (owner, hero).
+    open_abilities: Signal<Option<(PlayerId, HeroId)>>,
 }
 
 /// Which overlay drawer is open over the fields.
@@ -280,6 +294,50 @@ impl Table {
         self.held.set(None);
     }
 
+    /// Throws away the current game and deals a fresh one.
+    fn restart(mut self) {
+        self.game.set(load_game());
+        self.held.set(None);
+        self.message.set(None);
+        self.dock.set(None);
+        self.inspect.set(None);
+        self.open_abilities.set(None);
+    }
+
+    fn inspect(mut self, owner: PlayerId, hero: HeroId) {
+        self.inspect.set(Some((owner, hero)));
+        self.message.set(None);
+    }
+
+    fn close_inspect(mut self) {
+        self.inspect.set(None);
+    }
+
+    fn toggle_abilities(mut self, owner: PlayerId, hero: HeroId) {
+        let next = if *self.open_abilities.peek() == Some((owner, hero)) {
+            None
+        } else {
+            Some((owner, hero))
+        };
+        self.open_abilities.set(next);
+    }
+
+    /// Uses a hero ability straight away, or picks it up to choose a target.
+    fn use_hero_ability(mut self, hero: HeroId, ability: usize, needs_target: bool) {
+        if needs_target {
+            self.inspect.set(None);
+            self.dock.set(None);
+            self.held.set(Some(Held::HeroAbility { hero, ability }));
+            self.message.set(None);
+        } else {
+            self.act(Action::UseHeroAbility {
+                hero,
+                ability,
+                target: None,
+            });
+        }
+    }
+
     /// Use whatever is held on `spot`.
     fn target(mut self, spot: Spot) {
         let Some(held) = *self.held.peek() else {
@@ -333,10 +391,14 @@ impl Table {
 fn App() -> Element {
     let game = use_signal(load_game);
     let mut zoom = use_signal(|| 100);
+    // Restarting asks once before throwing the game away.
+    let mut confirm_restart = use_signal(|| false);
     let held = use_signal(|| None::<Held>);
     let message = use_signal(|| None::<String>);
     let drop_handled = use_signal(|| false);
     let dock = use_signal(|| None::<DockTab>);
+    let inspect = use_signal(|| None::<(PlayerId, HeroId)>);
+    let open_abilities = use_signal(|| None::<(PlayerId, HeroId)>);
     let window = use_window();
     let table = use_context_provider(|| Table {
         game,
@@ -344,6 +406,8 @@ fn App() -> Element {
         message,
         drop_handled,
         dock,
+        inspect,
+        open_abilities,
     });
 
     use_effect(|| {
@@ -393,6 +457,11 @@ fn App() -> Element {
     let active_view = player_view(&snapshot, active_player);
     let opponent_view = player_view(&snapshot, opponent);
     let winner = snapshot.winner();
+    let inspected = inspect().and_then(|(owner, hero)| {
+        let view = hero_view(&snapshot, owner, hero)?;
+        let commander = snapshot.commander_id(owner) == Some(hero);
+        Some((view, commander))
+    });
     drop(snapshot);
 
     let zoom_value = zoom();
@@ -412,7 +481,9 @@ fn App() -> Element {
             tabindex: "0",
             onkeydown: move |event| {
                 if event.key() == Key::Escape {
-                    if table.held.peek().is_some() {
+                    if table.inspect.peek().is_some() {
+                        table.close_inspect();
+                    } else if table.held.peek().is_some() {
                         table.cancel();
                     } else {
                         table.dock.clone().set(None);
@@ -453,6 +524,34 @@ fn App() -> Element {
                         span { class: "winner-note", "PLAYER {winner + 1} WINS" }
                     } else if idle {
                         span { class: "auto-advance-note", "NO ACTIONS · SKIPPING" }
+                    }
+                }
+                div {
+                    class: "restart-control",
+                    onmousedown: move |event| event.stop_propagation(),
+                    ondoubleclick: move |event| event.stop_propagation(),
+                    if confirm_restart() {
+                        span { class: "restart-question", "DISCARD THIS GAME?" }
+                        button {
+                            class: "restart-button restart-confirm",
+                            onclick: move |_| {
+                                confirm_restart.set(false);
+                                table.restart();
+                            },
+                            "NEW GAME"
+                        }
+                        button {
+                            class: "restart-button",
+                            onclick: move |_| confirm_restart.set(false),
+                            "KEEP PLAYING"
+                        }
+                    } else {
+                        button {
+                            class: "restart-button",
+                            title: "Start a new game",
+                            onclick: move |_| confirm_restart.set(true),
+                            "↻ RESTART"
+                        }
                     }
                 }
                 div {
@@ -567,6 +666,9 @@ fn App() -> Element {
                 }
             }
             Dock { hand, reserve, open: dock(), held: held_now }
+            if let Some((hero, commander)) = inspected {
+                HeroInspector { hero, commander }
+            }
         }
     }
 }
@@ -592,7 +694,76 @@ fn load_game() -> Game {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, PartialEq)]
+struct AbilityView {
+    /// Position in the hero's ability list, as used by the action.
+    index: usize,
+    name: String,
+    kind: String,
+    genome_cost: u8,
+    /// The description as players read it.
+    text: String,
+    reaction: bool,
+    on_field: bool,
+    used: bool,
+    usable: bool,
+    needs_target: bool,
+}
+
+impl AbilityView {
+    /// CSS state class and short label.
+    fn state(&self) -> (&'static str, &'static str) {
+        if !self.on_field {
+            ("blocked", "NOT ON FIELD")
+        } else if self.used {
+            ("spent", "USED")
+        } else if self.reaction {
+            ("armed", "AUTO REACTION")
+        } else if self.usable {
+            ("ready", if self.needs_target { "USE ›" } else { "USE" })
+        } else {
+            ("blocked", "UNAVAILABLE")
+        }
+    }
+
+    fn trigger_text(&self) -> &'static str {
+        if self.reaction {
+            "Reaction · fires on its own, once per round"
+        } else {
+            "Activated · once per turn, main or combat phase"
+        }
+    }
+}
+
+fn ability_views(game: &Game, player: PlayerId, definition: &HeroDefinition) -> Vec<AbilityView> {
+    let on_field = game.hero_status(player, definition.id).is_some();
+    let list = game.hero_ability_list(player, definition.id);
+    definition
+        .abilities
+        .iter()
+        .enumerate()
+        .filter_map(|(index, id)| {
+            let ability = game.hero_ability(id)?;
+            Some(AbilityView {
+                index,
+                name: ability.name.clone(),
+                kind: ability.kind.clone().unwrap_or_default(),
+                genome_cost: ability.genome_cost,
+                text: ability.text(&definition.name),
+                reaction: matches!(ability.trigger, Trigger::Reaction(_)),
+                on_field,
+                used: list
+                    .iter()
+                    .any(|(listed, unused)| listed.id == *id && !unused),
+                usable: on_field && game.can_use_hero_ability(player, definition.id, index),
+                needs_target: ability.chosen_target().is_some(),
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, PartialEq)]
 struct HeroView {
+    owner: PlayerId,
     definition: HeroDefinition,
     portrait: String,
     role: Option<Role>,
@@ -604,6 +775,7 @@ struct HeroView {
     can_attack: bool,
     /// Roles this hero can legally switch to right now.
     role_options: Vec<Role>,
+    abilities: Vec<AbilityView>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -649,6 +821,8 @@ fn hero_view(game: &Game, player: PlayerId, hero: HeroId) -> Option<HeroView> {
         .filter(|&role| game.can_perform(player, Action::ChangeRole { hero, role }))
         .collect();
     Some(HeroView {
+        owner: player,
+        abilities: ability_views(game, player, &definition),
         portrait: portrait_uri(player, hero),
         status: game.hero_status(player, hero),
         genome: game.hero_genome(player, hero),
@@ -961,7 +1135,10 @@ fn HeroCard(
     };
     let is_target = on_field && targets.contains(&spot);
     let is_held = held == Some(Held::Hero(id))
-        || matches!(held, Some(Held::Card { source: Some(source), .. }) if source == id);
+        || matches!(held, Some(Held::Card { source: Some(source), .. }) if source == id)
+        || matches!(held, Some(Held::HeroAbility { hero, .. }) if hero == id);
+    let owner = hero.owner;
+    let abilities_open = *table.open_abilities.read() == Some((owner, id));
     let pickable = active && hero.can_attack;
 
     let mut classes = vec!["hero-card", hero.role.map(role_class).unwrap_or("")];
@@ -1010,15 +1187,14 @@ fn HeroCard(
             },
             onclick: move |event| {
                 event.stop_propagation();
-                if !on_field {
-                    return;
-                }
-                if is_target {
+                if on_field && is_target {
                     table.target(spot);
-                } else if pickable && !matches!(held, Some(Held::Card { .. })) {
-                    table.toggle(Held::Hero(id));
-                } else if held.is_some() {
+                } else if held == Some(Held::Hero(id)) {
+                    table.cancel();
+                } else if on_field && held.is_some() {
                     table.target(spot);
+                } else if held.is_none() {
+                    table.inspect(owner, id);
                 }
             },
             div { class: "hero-card-topline",
@@ -1038,6 +1214,42 @@ fn HeroCard(
             }
             if let Some(equipment) = hero.equipment {
                 div { class: "hero-equipment", "⚔ {equipment}" }
+            }
+            if !hero.abilities.is_empty() {
+                div { class: if abilities_open { "hero-abilities open" } else { "hero-abilities" },
+                    button {
+                        class: "chip-button abilities-button",
+                        title: "Click to show ability buttons",
+                        onclick: move |event| {
+                            event.stop_propagation();
+                            table.toggle_abilities(owner, id);
+                        },
+                        "✦ ABILITIES {hero.abilities.len()}"
+                    }
+                    if abilities_open {
+                        div { class: "ability-buttons",
+                            for ability in hero.abilities.clone() {
+                                AbilityButton { key: "{ability.index}", hero: id, ability, compact: true }
+                            }
+                        }
+                    } else {
+                        div { class: "ability-popover",
+                            for ability in hero.abilities.clone() {
+                                div {
+                                    key: "{ability.index}",
+                                    class: "ability-popover-row ability-{ability.state().0}",
+                                    div { class: "ability-popover-head",
+                                        span { class: "ability-dot" }
+                                        strong { "{ability.name}" }
+                                        span { class: "ability-popover-cost", "{ability.genome_cost} GEN" }
+                                        span { class: "ability-popover-state", "{ability.state().1}" }
+                                    }
+                                    p { "{ability.text}" }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if active && (hero.can_attack || !hero.role_options.is_empty()) {
                 div { class: "hero-actions",
@@ -1060,6 +1272,157 @@ fn HeroCard(
                                 table.act(Action::ChangeRole { hero: id, role });
                             },
                             "→ {role_short(role)}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A button for one hero ability, colored by whether it can be used now.
+/// Compact buttons (on hero cards) show the ability name; full ones (in the
+/// inspector) show the state.
+#[component]
+fn AbilityButton(hero: HeroId, ability: AbilityView, compact: bool) -> Element {
+    let table = use_context::<Table>();
+    let (state, label) = ability.state();
+    let index = ability.index;
+    let needs_target = ability.needs_target;
+    let title = format!("{} · {} genome — {}", label, ability.genome_cost, ability.text);
+    rsx! {
+        button {
+            class: "ability-button ability-{state}",
+            disabled: !ability.usable,
+            title: "{title}",
+            onclick: move |event| {
+                event.stop_propagation();
+                table.use_hero_ability(hero, index, needs_target);
+            },
+            if compact { "{ability.name} · {ability.genome_cost}" } else { "{label}" }
+        }
+    }
+}
+
+/// Full-screen view of one hero: the card enlarged on the left, every
+/// detail and ability on the right.
+#[component]
+fn HeroInspector(hero: HeroView, commander: bool) -> Element {
+    let table = use_context::<Table>();
+    let id = hero.definition.id;
+    let definition = hero.definition.clone();
+    let role_class_name = hero.role.map(role_class).unwrap_or("");
+    let role_text = hero.role.map(role_label).unwrap_or("NOT DEPLOYED");
+    let status_text = hero.status.map(status_label).unwrap_or("RESERVE");
+    let roles = definition
+        .roles
+        .iter()
+        .map(|role| role_label(*role))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let genome_text = match hero.genome {
+        Some(genome) => format!("{genome}/{}", definition.genome),
+        None => definition.genome.to_string(),
+    };
+    let stat_note = |current: u16, base: u8| {
+        if current == base as u16 {
+            String::new()
+        } else {
+            format!("base {base}")
+        }
+    };
+    let attack_note = stat_note(hero.attack, definition.attack);
+    let defense_note = stat_note(hero.defense, definition.defense);
+    let mut card_classes = vec!["inspector-card", role_class_name];
+    if commander {
+        // Not `commander-card`: that class sizes the small field cards.
+        card_classes.push("inspector-commander");
+    }
+    match hero.status {
+        Some(HeroStatus::Down | HeroStatus::DownUntilPreparation) => card_classes.push("is-down"),
+        Some(HeroStatus::Purged) => card_classes.push("is-purged"),
+        _ => {}
+    }
+    let card_class = card_classes.join(" ");
+
+    rsx! {
+        div {
+            class: "inspector-backdrop",
+            onclick: move |_| table.close_inspect(),
+            div { class: "inspector", onclick: move |event| event.stop_propagation(),
+                article { class: "{card_class}",
+                    div { class: "inspector-card-topline",
+                        span { "H-{id:03}" }
+                        if commander { span { class: "commander-seal", "✦ ANOINTED" } }
+                    }
+                    img { class: "inspector-portrait", src: "{hero.portrait}", alt: "", draggable: "false" }
+                    h2 { "{definition.name}" }
+                    div { class: "inspector-card-meta",
+                        span { "{role_text}" }
+                        span { class: "hero-status", "{status_text}" }
+                    }
+                    div { class: "inspector-card-stats",
+                        Stat { label: "ATK", value: hero.attack.to_string() }
+                        Stat { label: "DEF", value: hero.defense.to_string() }
+                        Stat { label: "GEN", value: genome_text.clone() }
+                    }
+                    if let Some(equipment) = hero.equipment.clone() {
+                        div { class: "hero-equipment", "⚔ {equipment}" }
+                    }
+                    if !hero.abilities.is_empty() {
+                        ul { class: "inspector-card-abilities",
+                            for ability in hero.abilities.clone() {
+                                li { key: "{ability.index}",
+                                    span { "✦ {ability.name}" }
+                                    span { "{ability.genome_cost} GEN" }
+                                }
+                            }
+                        }
+                    }
+                }
+                section { class: "inspector-details",
+                    button {
+                        class: "dock-close inspector-close",
+                        aria_label: "Close",
+                        onclick: move |_| table.close_inspect(),
+                        "×"
+                    }
+                    p { class: "inspector-eyebrow",
+                        "PLAYER {hero.owner + 1}"
+                        if commander { " · COMMANDER" }
+                    }
+                    h1 { "{definition.name}" }
+                    p { class: "inspector-roles", "{roles}" }
+                    dl { class: "inspector-facts",
+                        div { dt { "Attack" } dd { "{hero.attack}" small { "{attack_note}" } } }
+                        div { dt { "Defense" } dd { "{hero.defense}" small { "{defense_note}" } } }
+                        div { dt { "Genome" } dd { "{genome_text}" } }
+                        div { dt { "Status" } dd { "{status_text}" } }
+                        div { dt { "Summon cost" } dd { "{definition.summon_cost} supply" } }
+                        div { dt { "Upkeep" } dd { "{definition.upkeep_cost} supply" } }
+                        div { dt { "Production" } dd { "{definition.supply_production} supply" } }
+                        if let Some(equipment) = hero.equipment.clone() {
+                            div { dt { "Equipment" } dd { "{equipment}" } }
+                        }
+                    }
+                    h3 { "ABILITIES" }
+                    if hero.abilities.is_empty() {
+                        p { class: "inspector-empty", "This hero has no abilities." }
+                    }
+                    for ability in hero.abilities.clone() {
+                        div { key: "{ability.index}", class: "inspector-ability ability-{ability.state().0}",
+                            div { class: "inspector-ability-head",
+                                strong { "{ability.name}" }
+                                if !ability.kind.is_empty() {
+                                    span { class: "inspector-ability-kind", "{ability.kind}" }
+                                }
+                                span { class: "inspector-ability-cost", "{ability.genome_cost} GENOME" }
+                            }
+                            p { class: "inspector-ability-text", "{ability.text}" }
+                            div { class: "inspector-ability-foot",
+                                span { "{ability.trigger_text()}" }
+                                AbilityButton { hero: id, ability: ability.clone(), compact: false }
+                            }
                         }
                     }
                 }
@@ -1105,7 +1468,19 @@ fn ReserveHero(hero: ReserveView, active: bool, held: Option<Held>) -> Element {
                     table.toggle(Held::Reserve(id));
                 }
             },
-            img { class: "reserve-portrait", src: "{hero.portrait}", alt: "", draggable: "false" }
+            img {
+                class: "reserve-portrait",
+                src: "{hero.portrait}",
+                alt: "",
+                title: "View {hero.definition.name}",
+                draggable: "false",
+                onclick: move |event| {
+                    // Preview instead of picking the hero up to summon.
+                    event.stop_propagation();
+                    let owner = table.game.peek().active_player();
+                    table.inspect(owner, id);
+                },
+            }
             div { class: "reserve-text",
                 span { class: "reserve-name", "{hero.definition.name}" }
                 span { class: "reserve-role", "{role_text}" }
@@ -1268,6 +1643,14 @@ fn held_hint(game: &Game, player: PlayerId, held: Held) -> String {
         Held::Reserve(hero) => format!("Summoning {} — drop it on your field.", hero_name(hero)),
         Held::Placing(hero) => format!("Summon {} as:", hero_name(hero)),
         Held::Hero(hero) => format!("{} — drop on an enemy hero to attack.", hero_name(hero)),
+        Held::HeroAbility { hero, ability } => {
+            let name = game
+                .hero_definition(player, hero)
+                .and_then(|definition| definition.abilities.get(ability).cloned())
+                .and_then(|id| game.hero_ability(&id).map(|ability| ability.name.clone()))
+                .unwrap_or_default();
+            format!("{name} from {} — choose a target.", hero_name(hero))
+        }
         Held::Card { card, source } => {
             let card = game
                 .hand_cards(player)
@@ -1316,6 +1699,8 @@ fn error_text(err: &GameError) -> String {
         }
         GameError::GameFinished => "The game is over.".into(),
         GameError::InvalidCardType => "That card can't be used that way.".into(),
+        GameError::AbilityAlreadyUsed => "That ability was already used this turn.".into(),
+        GameError::AbilityNotActivatable => "Reactions fire on their own.".into(),
         other => other.to_string(),
     }
 }

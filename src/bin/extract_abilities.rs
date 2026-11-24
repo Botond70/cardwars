@@ -21,6 +21,8 @@ struct AbilityDef {
     description: String,
     #[serde(rename = "type")]
     kind: Option<String>,
+    #[serde(default, alias = "genome_cost")]
+    genome: u8,
 }
 
 /// The parts of `cards.yaml` that reference abilities.
@@ -36,12 +38,14 @@ struct CardsFile {
 struct HeroRef {
     name: String,
     #[serde(default)]
+    genome: u8,
+    #[serde(default)]
     abilities: Vec<String>,
 }
 
 /// Prints which heroes use which abilities and flags references to ability
 /// IDs that `abilities.yaml` doesn't define. Returns false on a bad reference.
-fn check_heroes(cards_path: &str, known: &[String]) -> bool {
+fn check_heroes(cards_path: &str, known: &[(String, u8)]) -> bool {
     let cards: CardsFile = match std::fs::read_to_string(cards_path)
         .map_err(|error| error.to_string())
         .and_then(|source| serde_yaml::from_str(&source).map_err(|error| error.to_string()))
@@ -58,17 +62,20 @@ fn check_heroes(cards_path: &str, known: &[String]) -> bool {
         let listed: Vec<String> = hero
             .abilities
             .iter()
-            .map(|id| {
-                if known.contains(id) {
-                    id.clone()
-                } else {
+            .map(|id| match known.iter().find(|(known_id, _)| known_id == id) {
+                None => {
                     ok = false;
                     format!("{id} (UNKNOWN)")
                 }
+                Some((_, cost)) if *cost > 0 && *cost >= hero.genome => {
+                    ok = false;
+                    format!("{id} (COSTS {cost}, NEEDS < {})", hero.genome)
+                }
+                Some((_, cost)) => format!("{id} ({cost})"),
             })
             .collect();
         let listed = if listed.is_empty() { "-".to_string() } else { listed.join(", ") };
-        println!("   {:<8} {listed}", hero.name);
+        println!("   {:<8} gen {} · {listed}", hero.name, hero.genome);
     }
     ok
 }
@@ -108,7 +115,7 @@ fn main() -> ExitCode {
     let mut failed = false;
     let mut known_ids = Vec::new();
     for (id, ability) in entries.into_iter().flatten() {
-        known_ids.push(id.clone());
+
         println!(
             "== {id}: {} ({})",
             ability.name,
@@ -153,6 +160,7 @@ fn main() -> ExitCode {
                 used.def.category, used.written
             );
         }
+        known_ids.push((id.clone(), ability.genome));
         match hero_abilities::compile(
             &id,
             &ability.name,
@@ -160,7 +168,7 @@ fn main() -> ExitCode {
             &ability.description,
         ) {
             Ok(rules) => {
-                println!("   rules:        {:?}", rules.trigger);
+                println!("   rules:        {:?}, costs {} genome", rules.trigger, ability.genome);
                 for step in &rules.steps {
                     match step.condition {
                         Some(condition) => {

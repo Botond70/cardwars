@@ -48,6 +48,8 @@ pub enum Target {
 pub enum Duration {
     Instant,
     EndOfTurn,
+    /// Lasts through the opponent's next turn, so it covers their attacks.
+    EndOfOpponentsNextTurn,
     Permanent,
 }
 
@@ -106,6 +108,8 @@ pub struct HeroAbility {
     pub name: String,
     pub kind: Option<String>,
     pub description: String,
+    /// Genome the hero spends each time the ability is used or fires.
+    pub genome_cost: u8,
     pub trigger: Trigger,
     pub steps: Vec<Step>,
 }
@@ -142,6 +146,9 @@ impl HeroAbility {
 const DURATION_PHRASES: &[(&str, Duration)] = &[
     ("until end of turn", Duration::EndOfTurn),
     ("until the end of turn", Duration::EndOfTurn),
+    ("until the end of the opponent's next turn", Duration::EndOfOpponentsNextTurn),
+    ("until the end of your opponent's next turn", Duration::EndOfOpponentsNextTurn),
+    ("until end of opponent's next turn", Duration::EndOfOpponentsNextTurn),
     ("permanently", Duration::Permanent),
 ];
 
@@ -154,7 +161,8 @@ const CONDITION_PHRASES: &[(&str, Condition)] = &[
 
 fn phrase<T: Copy>(table: &[(&str, T)], used: &KeywordUse, what: &str) -> Result<T, CompileError> {
     let text = used.text(&CardContext::default());
-    let wanted = text.trim().to_lowercase();
+    // Curly apostrophes from editors count as straight ones.
+    let wanted = text.trim().to_lowercase().replace('’', "'");
     table
         .iter()
         .find(|(phrase, _)| *phrase == wanted)
@@ -420,6 +428,7 @@ pub fn compile(
         name: name.to_string(),
         kind: kind.map(str::to_string),
         description: description.to_string(),
+        genome_cost: 0,
         trigger,
         steps,
     })
@@ -435,6 +444,9 @@ pub struct AbilityEntry {
     pub description: String,
     #[serde(rename = "type")]
     pub kind: Option<String>,
+    /// Genome cost; `genome_cost` is accepted too.
+    #[serde(default, alias = "genome_cost")]
+    pub genome: u8,
 }
 
 /// Raw `abilities.yaml` entries, in file order: `- <id>: { name, description, type }`.
@@ -452,7 +464,8 @@ pub fn parse_catalog(yaml: &str) -> Result<Catalog, String> {
     let mut errors = Vec::new();
     for (id, entry) in parse_entries(yaml)? {
         match compile(&id, &entry.name, entry.kind.as_deref(), &entry.description) {
-            Ok(ability) => {
+            Ok(mut ability) => {
+                ability.genome_cost = entry.genome;
                 if catalog.insert(id.clone(), ability).is_some() {
                     errors.push(format!("{id}: defined twice"));
                 }
@@ -492,6 +505,8 @@ mod tests {
         for id in ["hammer", "shield", "revive", "graze", "counter"] {
             assert!(catalog.contains_key(id), "missing {id}");
         }
+        assert_eq!(catalog["hammer"].genome_cost, 1);
+        assert_eq!(catalog["counter"].genome_cost, 0);
     }
 
     #[test]
@@ -508,6 +523,21 @@ mod tests {
                 Effect::Modify { stat: Stat::Attack, amount: 1, duration: Duration::EndOfTurn },
                 Effect::Modify { stat: Stat::Defense, amount: 2, duration: Duration::EndOfTurn },
             ]
+        );
+    }
+
+    #[test]
+    fn shield_lasts_through_the_opponents_turn() {
+        let ability = compiled(
+            "|attr_card_name| |gains| |attr_def:{+3} defense| |duration:until the end of the opponent’s next turn|.",
+        );
+        assert_eq!(
+            ability.steps[0].effect,
+            Effect::Modify {
+                stat: Stat::Defense,
+                amount: 3,
+                duration: Duration::EndOfOpponentsNextTurn
+            }
         );
     }
 
