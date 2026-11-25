@@ -1,0 +1,536 @@
+//! Gemknight account server: registration, login sessions, per-user custom
+//! decks and hot-seat match results, stored in SQLite.
+//!
+//! Routes (JSON bodies; `🔒` needs `Authorization: Bearer <token>`):
+//!
+//! | Method | Path               |    | Body → Response                      |
+//! |--------|--------------------|----|--------------------------------------|
+//! | POST   | `/api/register`    |    | `Credentials` → 201 `AuthResponse`   |
+//! | POST   | `/api/login`       |    | `Credentials` → `AuthResponse`       |
+//! | POST   | `/api/logout`      | 🔒 | → 204                                |
+//! | GET    | `/api/me`          | 🔒 | → `UserProfile`                      |
+//! | GET    | `/api/decks`       | 🔒 | → `[SavedDeck]`                      |
+//! | POST   | `/api/decks`       | 🔒 | `DeckList` → 201 `SavedDeck`         |
+//! | DELETE | `/api/decks/{id}`  | 🔒 | → 204                                |
+//! | POST   | `/api/matches`     |    | `MatchReport` → 201 `MatchRecorded`  |
+//!
+//! Passwords are stored as argon2id hashes; session tokens are random and
+//! only their SHA-256 hash is stored.
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use argon2::Argon2;
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use axum::extract::{FromRequestParts, Path, State};
+use axum::http::request::Parts;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use gemknight_api::{
+    AuthResponse, Credentials, DeckId, DeckList, ErrorBody, MatchRecorded, MatchReport, SavedDeck,
+    UserId, UserProfile, validate_deck_shape, validate_password, validate_username,
+};
+use rand::Rng;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+/// How long a login stays valid.
+pub const SESSION_SECONDS: i64 = 30 * 24 * 60 * 60;
+/// Custom decks one user may keep.
+pub const MAX_DECKS_PER_USER: i64 = 50;
+
+// ---------------------------------------------------------------------------
+// State, database and catalog
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub struct AppState {
+    db: Arc<Mutex<Connection>>,
+    catalog: Arc<Catalog>,
+}
+
+impl AppState {
+    pub fn new(db: Connection, catalog: Catalog) -> Self {
+        Self {
+            db: Arc::new(Mutex::new(db)),
+            catalog: Arc::new(catalog),
+        }
+    }
+
+    fn db(&self) -> MutexGuard<'_, Connection> {
+        // A panic mid-query leaves nothing half-written that matters here.
+        self.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// Opens (or creates) the database and brings its schema up to date.
+pub fn open_db(path: &str) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    migrate(&conn)?;
+    Ok(conn)
+}
+
+pub fn open_memory_db() -> rusqlite::Result<Connection> {
+    let conn = Connection::open_in_memory()?;
+    migrate(&conn)?;
+    Ok(conn)
+}
+
+fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         CREATE TABLE IF NOT EXISTS users (
+             id INTEGER PRIMARY KEY,
+             username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+             password_hash TEXT NOT NULL,
+             created_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS sessions (
+             token_hash TEXT PRIMARY KEY,
+             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+             expires_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS decks (
+             id INTEGER PRIMARY KEY,
+             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+             name TEXT NOT NULL,
+             data TEXT NOT NULL,
+             created_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS matches (
+             id INTEGER PRIMARY KEY,
+             player1_id INTEGER NOT NULL REFERENCES users(id),
+             player2_id INTEGER NOT NULL REFERENCES users(id),
+             winner_id INTEGER NOT NULL REFERENCES users(id),
+             deck1 TEXT NOT NULL,
+             deck2 TEXT NOT NULL,
+             turns INTEGER NOT NULL,
+             finished_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS matches_player1 ON matches(player1_id);
+         CREATE INDEX IF NOT EXISTS matches_player2 ON matches(player2_id);",
+    )
+}
+
+/// Removes expired sessions; returns how many.
+pub fn purge_expired_sessions(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now()])
+}
+
+/// The ids in `cards.yaml`, so custom decks can only name real cards.
+#[derive(Debug, Default)]
+pub struct Catalog {
+    heroes: HashSet<u32>,
+    special_heroes: HashSet<u32>,
+    cards: HashSet<u32>,
+}
+
+#[derive(Deserialize)]
+struct CatalogFile {
+    #[serde(default)]
+    abilities: Vec<IdOnly>,
+    #[serde(default)]
+    items: Vec<IdOnly>,
+    #[serde(default)]
+    equipment: Vec<IdOnly>,
+    #[serde(default)]
+    heroes: Vec<IdOnly>,
+    #[serde(default)]
+    special_heroes: Vec<IdOnly>,
+}
+
+#[derive(Deserialize)]
+struct IdOnly {
+    id: u32,
+}
+
+impl Catalog {
+    pub fn from_yaml(yaml: &str) -> Result<Self, String> {
+        let file: CatalogFile =
+            serde_yaml::from_str(yaml).map_err(|error| format!("invalid card YAML: {error}"))?;
+        let ids = |entries: Vec<IdOnly>| entries.into_iter().map(|entry| entry.id);
+        Ok(Self {
+            heroes: ids(file.heroes).collect(),
+            special_heroes: ids(file.special_heroes).collect(),
+            cards: ids(file.abilities)
+                .chain(ids(file.items))
+                .chain(ids(file.equipment))
+                .collect(),
+        })
+    }
+
+    fn check(&self, deck: &DeckList) -> Result<(), String> {
+        if let Some(id) = deck.hero_ids.iter().find(|id| !self.heroes.contains(id)) {
+            return Err(format!("Unknown hero {id}."));
+        }
+        if let Some(id) = deck
+            .special_hero_ids
+            .iter()
+            .find(|id| !self.special_heroes.contains(id))
+        {
+            return Err(format!("Unknown special hero {id}."));
+        }
+        if let Some(id) = deck.card_ids.iter().find(|id| !self.cards.contains(id)) {
+            return Err(format!("Unknown card {id}."));
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+pub struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+
+    fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, message)
+    }
+
+    fn unauthorized() -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, "Please log in again.")
+    }
+
+    fn internal(error: impl std::fmt::Display) -> Self {
+        eprintln!("internal error: {error}");
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on the server.")
+    }
+}
+
+impl From<rusqlite::Error> for ApiError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::internal(error)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(ErrorBody {
+                error: self.message,
+            }),
+        )
+            .into_response()
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+// ---------------------------------------------------------------------------
+// Passwords and sessions
+// ---------------------------------------------------------------------------
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+fn hash_password(password: &str) -> Result<String, String> {
+    let salt_bytes: [u8; 16] = rand::rng().random();
+    let salt = SaltString::encode_b64(&salt_bytes).map_err(|error| error.to_string())?;
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|error| error.to_string())
+}
+
+fn verify_password(password: &str, stored: &str) -> bool {
+    PasswordHash::new(stored).is_ok_and(|parsed| {
+        Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok()
+    })
+}
+
+/// Checked against when the username doesn't exist, so a failed login takes
+/// as long either way and doesn't reveal which usernames are taken.
+fn dummy_hash() -> &'static str {
+    static HASH: OnceLock<String> = OnceLock::new();
+    HASH.get_or_init(|| hash_password("not a real password").expect("hashing works"))
+}
+
+/// Argon2 is deliberately slow; keep it off the async workers.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> ApiResult<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(ApiError::internal)
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn token_hash(token: &str) -> String {
+    to_hex(&Sha256::digest(token.as_bytes()))
+}
+
+fn create_session(conn: &Connection, user: UserId) -> rusqlite::Result<String> {
+    let bytes: [u8; 32] = rand::rng().random();
+    let token = to_hex(&bytes);
+    conn.execute(
+        "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?1, ?2, ?3)",
+        params![token_hash(&token), user, now() + SESSION_SECONDS],
+    )?;
+    Ok(token)
+}
+
+fn session_user(conn: &Connection, token: &str) -> rusqlite::Result<Option<UserId>> {
+    conn.query_row(
+        "SELECT user_id FROM sessions WHERE token_hash = ?1 AND expires_at > ?2",
+        params![token_hash(token), now()],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+fn profile(conn: &Connection, user: UserId) -> rusqlite::Result<UserProfile> {
+    conn.query_row(
+        "SELECT u.id, u.username,
+                (SELECT COUNT(*) FROM matches WHERE winner_id = u.id),
+                (SELECT COUNT(*) FROM matches
+                  WHERE (player1_id = u.id OR player2_id = u.id) AND winner_id != u.id)
+         FROM users u WHERE u.id = ?1",
+        [user],
+        |row| {
+            Ok(UserProfile {
+                id: row.get(0)?,
+                username: row.get(1)?,
+                wins: row.get(2)?,
+                losses: row.get(3)?,
+            })
+        },
+    )
+}
+
+/// The logged-in user of an authenticated request.
+pub struct AuthUser {
+    pub id: UserId,
+    token: String,
+}
+
+fn bearer(parts: &Parts) -> Option<&str> {
+    parts
+        .headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
+        .map(str::trim)
+}
+
+impl FromRequestParts<AppState> for AuthUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
+        let token = bearer(parts).ok_or_else(ApiError::unauthorized)?.to_string();
+        let id = session_user(&state.db(), &token)?.ok_or_else(ApiError::unauthorized)?;
+        Ok(Self { id, token })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/api/register", post(register))
+        .route("/api/login", post(login))
+        .route("/api/logout", post(logout))
+        .route("/api/me", get(me))
+        .route("/api/decks", get(list_decks).post(create_deck))
+        .route("/api/decks/{id}", delete(delete_deck))
+        .route("/api/matches", post(report_match))
+        .with_state(state)
+}
+
+async fn register(
+    State(state): State<AppState>,
+    Json(credentials): Json<Credentials>,
+) -> ApiResult<(StatusCode, Json<AuthResponse>)> {
+    let username = credentials.username.trim().to_string();
+    validate_username(&username).map_err(ApiError::bad_request)?;
+    validate_password(&credentials.password).map_err(ApiError::bad_request)?;
+    let password = credentials.password;
+    let hash = blocking(move || hash_password(&password))
+        .await?
+        .map_err(ApiError::internal)?;
+
+    let conn = state.db();
+    let inserted = conn.execute(
+        "INSERT INTO users (username, password_hash, created_at) VALUES (?1, ?2, ?3)",
+        params![username, hash, now()],
+    );
+    match inserted {
+        Err(rusqlite::Error::SqliteFailure(error, _))
+            if error.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            return Err(ApiError::new(StatusCode::CONFLICT, "That username is taken."));
+        }
+        other => {
+            other?;
+        }
+    }
+    let user = conn.last_insert_rowid();
+    let token = create_session(&conn, user)?;
+    let user = profile(&conn, user)?;
+    Ok((StatusCode::CREATED, Json(AuthResponse { token, user })))
+}
+
+async fn login(
+    State(state): State<AppState>,
+    Json(credentials): Json<Credentials>,
+) -> ApiResult<Json<AuthResponse>> {
+    let found: Option<(UserId, String)> = state
+        .db()
+        .query_row(
+            "SELECT id, password_hash FROM users WHERE username = ?1",
+            [credentials.username.trim()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let stored = found
+        .as_ref()
+        .map_or_else(|| dummy_hash().to_string(), |(_, hash)| hash.clone());
+    let password = credentials.password;
+    let matches = blocking(move || verify_password(&password, &stored)).await?;
+    let Some((user, _)) = found.filter(|_| matches) else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "Wrong username or password.",
+        ));
+    };
+    let conn = state.db();
+    let token = create_session(&conn, user)?;
+    let user = profile(&conn, user)?;
+    Ok(Json(AuthResponse { token, user }))
+}
+
+async fn logout(State(state): State<AppState>, user: AuthUser) -> ApiResult<StatusCode> {
+    state.db().execute(
+        "DELETE FROM sessions WHERE token_hash = ?1",
+        [token_hash(&user.token)],
+    )?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn me(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<UserProfile>> {
+    Ok(Json(profile(&state.db(), user.id)?))
+}
+
+async fn list_decks(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<Vec<SavedDeck>>> {
+    let conn = state.db();
+    let mut statement =
+        conn.prepare("SELECT id, data FROM decks WHERE user_id = ?1 ORDER BY id")?;
+    let rows = statement.query_map([user.id], |row| {
+        Ok((row.get::<_, DeckId>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut decks = Vec::new();
+    for row in rows {
+        let (id, data) = row?;
+        let deck = serde_json::from_str(&data).map_err(ApiError::internal)?;
+        decks.push(SavedDeck { id, deck });
+    }
+    Ok(Json(decks))
+}
+
+async fn create_deck(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(mut deck): Json<DeckList>,
+) -> ApiResult<(StatusCode, Json<SavedDeck>)> {
+    deck.name = deck.name.trim().to_string();
+    validate_deck_shape(&deck).map_err(ApiError::bad_request)?;
+    state.catalog.check(&deck).map_err(ApiError::bad_request)?;
+    let conn = state.db();
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM decks WHERE user_id = ?1",
+        [user.id],
+        |row| row.get(0),
+    )?;
+    if count >= MAX_DECKS_PER_USER {
+        return Err(ApiError::bad_request(format!(
+            "You can keep at most {MAX_DECKS_PER_USER} decks."
+        )));
+    }
+    let data = serde_json::to_string(&deck).map_err(ApiError::internal)?;
+    conn.execute(
+        "INSERT INTO decks (user_id, name, data, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![user.id, deck.name, data, now()],
+    )?;
+    let id = conn.last_insert_rowid();
+    Ok((StatusCode::CREATED, Json(SavedDeck { id, deck })))
+}
+
+async fn delete_deck(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<DeckId>,
+) -> ApiResult<StatusCode> {
+    let deleted = state.db().execute(
+        "DELETE FROM decks WHERE id = ?1 AND user_id = ?2",
+        params![id, user.id],
+    )?;
+    if deleted == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "No such deck."));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn report_match(
+    State(state): State<AppState>,
+    Json(report): Json<MatchReport>,
+) -> ApiResult<(StatusCode, Json<MatchRecorded>)> {
+    if report.winner > 1 {
+        return Err(ApiError::bad_request("The winner must be seat 0 or 1."));
+    }
+    let conn = state.db();
+    let mut players = [0; 2];
+    for (seat, token) in report.tokens.iter().enumerate() {
+        players[seat] = session_user(&conn, token)?.ok_or_else(ApiError::unauthorized)?;
+    }
+    if players[0] == players[1] {
+        return Err(ApiError::bad_request("A player can't play against themselves."));
+    }
+    let deck_name = |name: &str| name.trim().chars().take(gemknight_api::DECK_NAME_MAX).collect::<String>();
+    conn.execute(
+        "INSERT INTO matches (player1_id, player2_id, winner_id, deck1, deck2, turns, finished_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            players[0],
+            players[1],
+            players[report.winner],
+            deck_name(&report.decks[0]),
+            deck_name(&report.decks[1]),
+            report.turns,
+            now()
+        ],
+    )?;
+    let id = conn.last_insert_rowid();
+    let recorded = MatchRecorded {
+        id,
+        players: [profile(&conn, players[0])?, profile(&conn, players[1])?],
+    };
+    Ok((StatusCode::CREATED, Json(recorded)))
+}

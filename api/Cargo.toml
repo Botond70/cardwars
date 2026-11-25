@@ -1,0 +1,8 @@
+[package]
+name = "gemknight-api"
+version = "0.1.0"
+edition = "2024"
+description = "Types shared by the Gemknight game and its account server"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

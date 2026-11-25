@@ -1,0 +1,191 @@
+//! Drives the real router in memory: registration, login, sessions, decks
+//! and match results.
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use gemknight_api::{AuthResponse, DeckList, ErrorBody, MatchRecorded, MatchReport, SavedDeck, UserProfile};
+use gemknight_server::{AppState, Catalog, open_memory_db, router};
+use http_body_util::BodyExt;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use tower::ServiceExt;
+
+fn app() -> Router {
+    let cards = include_str!("../../data/cards.yaml");
+    router(AppState::new(
+        open_memory_db().unwrap(),
+        Catalog::from_yaml(cards).unwrap(),
+    ))
+}
+
+async fn call(
+    app: &Router,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<impl Serialize>,
+) -> (StatusCode, Vec<u8>) {
+    let mut request = Request::builder().method(method).uri(path);
+    if let Some(token) = token {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let body = match body {
+        Some(body) => {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+            Body::from(serde_json::to_vec(&body).unwrap())
+        }
+        None => Body::empty(),
+    };
+    let response = app.clone().oneshot(request.body(body).unwrap()).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, bytes)
+}
+
+fn parse<T: DeserializeOwned>(bytes: &[u8]) -> T {
+    serde_json::from_slice(bytes).unwrap_or_else(|error| {
+        panic!("{error}: {}", String::from_utf8_lossy(bytes))
+    })
+}
+
+fn credentials(username: &str, password: &str) -> serde_json::Value {
+    serde_json::json!({ "username": username, "password": password })
+}
+
+async fn register(app: &Router, username: &str) -> AuthResponse {
+    let (status, body) = call(
+        app,
+        "POST",
+        "/api/register",
+        None,
+        Some(credentials(username, "correct horse")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+    parse(&body)
+}
+
+const NO_BODY: Option<()> = None;
+
+#[tokio::test]
+async fn register_then_login_and_fetch_profile() {
+    let app = app();
+    let registered = register(&app, "Turul").await;
+    assert_eq!(registered.user.username, "Turul");
+    assert_eq!((registered.user.wins, registered.user.losses), (0, 0));
+
+    let (status, body) = call(&app, "POST", "/api/login", None, Some(credentials("turul", "correct horse"))).await;
+    assert_eq!(status, StatusCode::OK, "usernames are case-insensitive");
+    let login: AuthResponse = parse(&body);
+    assert_ne!(login.token, registered.token, "each login gets its own session");
+
+    let (status, body) = call(&app, "GET", "/api/me", Some(&login.token), NO_BODY).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(parse::<UserProfile>(&body).id, registered.user.id);
+}
+
+#[tokio::test]
+async fn registration_rules() {
+    let app = app();
+    register(&app, "Turul").await;
+    let (status, body) = call(&app, "POST", "/api/register", None, Some(credentials("TURUL", "correct horse"))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(parse::<ErrorBody>(&body).error, "That username is taken.");
+
+    let (status, _) = call(&app, "POST", "/api/register", None, Some(credentials("ok_name", "short"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(&app, "POST", "/api/register", None, Some(credentials("bad name", "correct horse"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn wrong_password_and_unknown_user_look_the_same() {
+    let app = app();
+    register(&app, "Turul").await;
+    let (wrong_status, wrong_body) = call(&app, "POST", "/api/login", None, Some(credentials("Turul", "wrong password"))).await;
+    let (unknown_status, unknown_body) = call(&app, "POST", "/api/login", None, Some(credentials("Nobody", "wrong password"))).await;
+    assert_eq!(wrong_status, StatusCode::UNAUTHORIZED);
+    assert_eq!(unknown_status, StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong_body, unknown_body);
+}
+
+#[tokio::test]
+async fn logout_ends_the_session() {
+    let app = app();
+    let user = register(&app, "Turul").await;
+    let (status, _) = call(&app, "POST", "/api/logout", Some(&user.token), NO_BODY).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(&app, "GET", "/api/me", Some(&user.token), NO_BODY).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = call(&app, "GET", "/api/me", Some("made-up"), NO_BODY).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = call(&app, "GET", "/api/me", None, NO_BODY).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+fn knight_deck() -> DeckList {
+    DeckList {
+        name: "My knights".into(),
+        commander: 1,
+        hero_ids: vec![1, 2, 3, 4, 5],
+        special_hero_ids: vec![50],
+        card_ids: vec![2001; 40],
+    }
+}
+
+#[tokio::test]
+async fn custom_decks_are_private_and_checked() {
+    let app = app();
+    let alice = register(&app, "alice").await;
+    let bob = register(&app, "bob").await;
+
+    let (status, body) = call(&app, "POST", "/api/decks", Some(&alice.token), Some(knight_deck())).await;
+    assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+    let saved: SavedDeck = parse(&body);
+    assert_eq!(saved.deck, knight_deck());
+
+    let (_, body) = call(&app, "GET", "/api/decks", Some(&alice.token), NO_BODY).await;
+    assert_eq!(parse::<Vec<SavedDeck>>(&body), vec![saved.clone()]);
+    let (_, body) = call(&app, "GET", "/api/decks", Some(&bob.token), NO_BODY).await;
+    assert!(parse::<Vec<SavedDeck>>(&body).is_empty());
+
+    let mut unknown = knight_deck();
+    unknown.card_ids[0] = 9999;
+    let (status, body) = call(&app, "POST", "/api/decks", Some(&alice.token), Some(unknown)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(parse::<ErrorBody>(&body).error, "Unknown card 9999.");
+
+    let path = format!("/api/decks/{}", saved.id);
+    let (status, _) = call(&app, "DELETE", &path, Some(&bob.token), NO_BODY).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "bob can't delete alice's deck");
+    let (status, _) = call(&app, "DELETE", &path, Some(&alice.token), NO_BODY).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn match_results_need_both_players_and_update_records() {
+    let app = app();
+    let alice = register(&app, "alice").await;
+    let bob = register(&app, "bob").await;
+    let report = |tokens: [String; 2], winner| MatchReport {
+        tokens,
+        winner,
+        decks: ["Lovagrend".into(), "Lidércek".into()],
+        turns: 12,
+    };
+
+    let (status, _) = call(&app, "POST", "/api/matches", None, Some(report([alice.token.clone(), "forged".into()], 0))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = call(&app, "POST", "/api/matches", None, Some(report([alice.token.clone(), alice.token.clone()], 0))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, body) = call(&app, "POST", "/api/matches", None, Some(report([alice.token.clone(), bob.token.clone()], 1))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let recorded: MatchRecorded = parse(&body);
+    assert_eq!((recorded.players[0].wins, recorded.players[0].losses), (0, 1));
+    assert_eq!((recorded.players[1].wins, recorded.players[1].losses), (1, 0));
+
+    let (_, body) = call(&app, "GET", "/api/me", Some(&bob.token), NO_BODY).await;
+    assert_eq!(parse::<UserProfile>(&body).wins, 1);
+}

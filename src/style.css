@@ -347,3 +347,36 @@ button { font: inherit; }
 .inspector-passive { margin: 0 0 8px; color: #d6dccf; font-size: 14px; font-style: italic; line-height: 1.45; }
 .inspector-traits { margin: 0 0 22px; padding: 0; list-style: none; color: #a9d2a3; font-size: 13px; line-height: 1.6; }
 .inspector-trait-note { margin: 0 0 22px; color: #e0907f; font: 500 9px var(--mono); letter-spacing: .5px; }
+
+/* --- Lobby: two seats, login/register, deck choice ------------------------ */
+.lobby { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; align-items: center; gap: 22px; padding: 36px 16px 48px; }
+.lobby-intro { text-align: center; }
+.lobby-intro h1 { margin: 0; color: var(--brass); font: 700 34px/1 'Playfair Display', Georgia, serif; letter-spacing: 6px; }
+.lobby-intro p { margin: 10px 0 0; color: #c9d0c4; font-size: 13px; }
+.lobby-intro .lobby-server { color: var(--muted); font: 500 9px var(--mono); letter-spacing: .8px; }
+.lobby-notice { margin: 0; padding: 8px 14px; border: 1px solid rgba(127,209,138,.35); background: rgba(127,209,138,.08); color: #a9d2a3; font: 500 10px var(--mono); letter-spacing: .6px; }
+.lobby-seats { width: min(760px, 100%); display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+.seat-panel { display: flex; flex-direction: column; gap: 10px; padding: 18px 20px 20px; border: 1px solid rgba(211,182,117,.3); background: rgba(23,35,28,.85); }
+.seat-label { margin: 0; color: var(--brass); font: 500 9px var(--mono); letter-spacing: 1.5px; }
+.seat-name { margin: 0; color: #f1ecdf; font: 600 24px/1.1 'Playfair Display', Georgia, serif; overflow-wrap: anywhere; }
+.seat-record { margin: 0; color: var(--muted); font: 500 9px var(--mono); letter-spacing: 1px; }
+.seat-hint { margin: 0; color: #829087; font-size: 11px; }
+.seat-tabs { display: flex; gap: 4px; }
+.seat-tab { flex: 1; padding: 7px; border: 1px solid var(--line); background: transparent; color: #95a296; font: 500 9px var(--mono); letter-spacing: 1px; cursor: pointer; }
+.seat-tab.active { border-color: rgba(211,182,117,.55); background: rgba(211,182,117,.12); color: var(--brass); }
+.seat-field { display: flex; flex-direction: column; gap: 4px; }
+.seat-field span { color: var(--muted); font: 500 8px var(--mono); letter-spacing: 1px; }
+.seat-field input, .seat-field select { padding: 8px 10px; border: 1px solid rgba(211,182,117,.25); border-radius: 2px; background: #0e1712; color: #f1ecdf; font: 14px 'DM Sans', sans-serif; }
+.seat-field input:focus, .seat-field select:focus { outline: none; border-color: var(--brass); }
+.seat-button { padding: 9px; border: 1px solid rgba(211,182,117,.55); background: rgba(211,182,117,.16); color: var(--brass); font: 500 10px var(--mono); letter-spacing: 1px; cursor: pointer; }
+.seat-button:hover:not(:disabled) { background: rgba(211,182,117,.28); }
+.seat-button:disabled { opacity: .5; cursor: default; }
+.seat-secondary { border-color: var(--line); background: transparent; color: #95a296; }
+.seat-error, .lobby-error { margin: 0; color: #e0907f; font-size: 12px; }
+.lobby-start { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.lobby-start-button { padding: 12px 34px; border: 1px solid var(--brass); background: rgba(211,182,117,.2); color: #f1e6c4; font: 600 12px var(--mono); letter-spacing: 2px; cursor: pointer; }
+.lobby-start-button:hover:not(:disabled) { background: rgba(211,182,117,.35); }
+.lobby-start-button:disabled { opacity: .4; cursor: default; }
+.lobby-note { margin: 0; color: var(--muted); font-size: 12px; }
+.report-note { color: #a9d2a3; }
+.topbar-spacer { flex: 1; }

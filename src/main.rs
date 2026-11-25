@@ -8,8 +8,16 @@ use gemknight::game::{
     HERO_DRAW_COST, HeroDefinition, HeroFlags, HeroId, HeroStatus, HeroTrait, ItemEffect,
     MixedCard, MixedCardKind, Phase, PlayerId, Role, TauntDirection, ZONE_CAPACITY,
 };
+use gemknight::game::decks_from_yaml;
 use gemknight::hero_abilities::Trigger;
 use gemknight::portraits::portrait_uri;
+use gemknight_api::MatchReport;
+
+mod lobby;
+mod online;
+
+use lobby::{Lobby, MatchSetup, Seat};
+use online::Client;
 
 const CSS: &str = include_str!("style.css");
 
@@ -270,6 +278,8 @@ fn field_ids(game: &Game, player: PlayerId) -> Vec<HeroId> {
 #[derive(Clone, Copy)]
 struct Table {
     game: Signal<Game>,
+    /// Players and decks, kept for rematches.
+    setup: Signal<MatchSetup>,
     held: Signal<Option<Held>>,
     message: Signal<Option<String>>,
     drop_handled: Signal<bool>,
@@ -278,6 +288,9 @@ struct Table {
     inspect: Signal<Option<(PlayerId, HeroId)>>,
     /// The hero card whose ability buttons are revealed: (owner, hero).
     open_abilities: Signal<Option<(PlayerId, HeroId)>>,
+    /// The finished game's result was sent (or skipped).
+    reported: Signal<bool>,
+    report_status: Signal<Option<String>>,
 }
 
 /// Which overlay drawer is open over the fields.
@@ -344,9 +357,18 @@ impl Table {
         self.held.set(None);
     }
 
-    /// Throws away the current game and deals a fresh one.
+    /// Throws away the current game and deals a fresh one with the same
+    /// players and decks.
     fn restart(mut self) {
-        self.game.set(load_game());
+        match new_game(&self.setup.peek()) {
+            Ok(game) => self.game.set(game),
+            Err(problem) => {
+                self.message.set(Some(problem));
+                return;
+            }
+        }
+        self.reported.set(false);
+        self.report_status.set(None);
         self.held.set(None);
         self.message.set(None);
         self.dock.set(None);
@@ -437,31 +459,163 @@ impl Table {
 // App
 // ---------------------------------------------------------------------------
 
+/// Root: the lobby until both seats are ready, then the table.
 #[component]
 fn App() -> Element {
-    let game = use_signal(load_game);
+    use_context_provider(Client::from_env);
+    let presets = use_hook(|| {
+        decks_from_yaml(&read_data("decks.yaml")).expect("bundled decks.yaml should be valid")
+    });
+    let seats = use_signal(|| [Seat::default(), Seat::default()]);
+    let mut current = use_signal(|| None::<MatchSetup>);
+    // Bumped per match so every game starts with fresh table state.
+    let mut match_number = use_signal(|| 0u32);
+    let mut notice = use_signal(|| None::<String>);
+
+    use_effect(|| {
+        document::eval(DND_SCRIPT);
+    });
+
+    rsx! {
+        document::Title { "Gemknight" }
+        style { {CSS} }
+        if let Some(setup) = current() {
+            GameScreen {
+                key: "{match_number}",
+                setup,
+                seats,
+                on_leave: move |summary: Option<String>| {
+                    notice.set(summary);
+                    current.set(None);
+                },
+            }
+        } else {
+            main { class: "page-shell",
+                TopBar { div { class: "topbar-spacer" } }
+                Lobby {
+                    seats,
+                    presets,
+                    notice: notice(),
+                    check: move |setup: MatchSetup| new_game(&setup).err(),
+                    on_start: move |setup: MatchSetup| {
+                        notice.set(None);
+                        match_number += 1;
+                        current.set(Some(setup));
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// The custom title bar: drag to move the window, double-click to maximize.
+/// `children` go between the wordmark and the window buttons.
+#[component]
+fn TopBar(children: Element) -> Element {
+    let window = use_window();
+    rsx! {
+        header {
+            class: "topbar",
+            onmousedown: {
+                let window = window.clone();
+                move |event: MouseEvent| {
+                    if event.trigger_button() == Some(MouseButton::Primary) {
+                        window.drag();
+                    }
+                }
+            },
+            ondoubleclick: {
+                let window = window.clone();
+                move |_| window.toggle_maximized()
+            },
+            span { class: "wordmark", "GEMKNIGHT" }
+            {children}
+            div {
+                class: "window-controls",
+                onmousedown: move |event| event.stop_propagation(),
+                ondoubleclick: move |event| event.stop_propagation(),
+                button {
+                    class: "window-button",
+                    title: "Minimize",
+                    onclick: {
+                        let window = window.clone();
+                        move |_| window.window.set_minimized(true)
+                    },
+                    "—"
+                }
+                button {
+                    class: "window-button",
+                    title: "Maximize",
+                    onclick: {
+                        let window = window.clone();
+                        move |_| window.toggle_maximized()
+                    },
+                    "□"
+                }
+                button {
+                    class: "window-button window-close",
+                    title: "Close",
+                    onclick: {
+                        let window = window.clone();
+                        move |_| window.close()
+                    },
+                    "✕"
+                }
+            }
+        }
+    }
+}
+
+/// The two players' display names, for components deep in the table.
+#[derive(Clone, PartialEq)]
+struct PlayerNames([String; 2]);
+
+impl PlayerNames {
+    fn of(&self, player: PlayerId) -> &str {
+        &self.0[player.min(1)]
+    }
+}
+
+/// Which "are you sure?" question the top bar is asking.
+#[derive(Clone, Copy, PartialEq)]
+enum Confirm {
+    Restart,
+    Leave,
+}
+
+#[component]
+fn GameScreen(
+    setup: MatchSetup,
+    seats: Signal<[Seat; 2]>,
+    /// Back to the lobby, with an optional note to show there.
+    on_leave: EventHandler<Option<String>>,
+) -> Element {
+    let setup_signal = use_signal(|| setup.clone());
+    let game = use_signal(|| new_game(&setup).expect("the lobby checked this setup"));
+    let names = use_context_provider(|| PlayerNames(setup.names.clone()));
+    let client = use_context::<Client>();
     let mut zoom = use_signal(|| 100);
-    // Restarting asks once before throwing the game away.
-    let mut confirm_restart = use_signal(|| false);
+    // Restarting or leaving asks once before throwing the game away.
+    let mut confirm = use_signal(|| None::<Confirm>);
     let held = use_signal(|| None::<Held>);
     let message = use_signal(|| None::<String>);
     let drop_handled = use_signal(|| false);
     let dock = use_signal(|| None::<DockTab>);
     let inspect = use_signal(|| None::<(PlayerId, HeroId)>);
     let open_abilities = use_signal(|| None::<(PlayerId, HeroId)>);
-    let window = use_window();
+    let reported = use_signal(|| false);
+    let mut report_status = use_signal(|| None::<String>);
     let table = use_context_provider(|| Table {
         game,
+        setup: setup_signal,
         held,
         message,
         drop_handled,
         dock,
         inspect,
         open_abilities,
-    });
-
-    use_effect(|| {
-        document::eval(DND_SCRIPT);
+        reported,
+        report_status,
     });
 
     // Skip phases where the active player has nothing to do. The effect re-runs
@@ -486,6 +640,55 @@ fn App() -> Element {
                 }
             });
         }
+    });
+
+    // Once a game ends, record it for both players (logged-in seats only).
+    use_effect(move || {
+        let (winner, turns) = {
+            let snapshot = game.read();
+            (snapshot.winner(), snapshot.turn())
+        };
+        let Some(winner) = winner else {
+            return;
+        };
+        let mut reported = table.reported;
+        if *reported.peek() {
+            return;
+        }
+        reported.set(true);
+        let setup = table.setup.peek().clone();
+        let [Some(first), Some(second)] = setup.tokens.clone() else {
+            report_status.set(Some("Guest game · result not recorded".into()));
+            return;
+        };
+        let report = MatchReport {
+            tokens: [first, second],
+            winner,
+            decks: [setup.decks[0].name.clone(), setup.decks[1].name.clone()],
+            turns,
+        };
+        let client = client.clone();
+        report_status.set(Some("Saving result…".into()));
+        spawn(async move {
+            match client.report_match(&report).await {
+                Ok(recorded) => {
+                    let mut all = seats.write();
+                    for profile in &recorded.players {
+                        for seat in all.iter_mut() {
+                            seat.refresh_profile(profile);
+                        }
+                    }
+                    let [a, b] = &recorded.players;
+                    report_status.set(Some(format!(
+                        "Result saved · {} {}–{} · {} {}–{}",
+                        a.username, a.wins, a.losses, b.username, b.wins, b.losses
+                    )));
+                }
+                Err(problem) => {
+                    report_status.set(Some(format!("Couldn't save the result: {problem}")))
+                }
+            }
+        });
     });
 
     let snapshot = game.read();
@@ -527,10 +730,12 @@ fn App() -> Element {
     let dice_note = (turn <= 2 && dice != [0, 0]).then(|| {
         let first = if turn == 1 { active_player } else { opponent };
         format!(
-            "🎲 P1 ROLLED {} · P2 ROLLED {} — PLAYER {} STARTS",
+            "🎲 {} ROLLED {} · {} ROLLED {} — {} STARTS",
+            names.of(0),
             dice[0],
+            names.of(1),
             dice[1],
-            first + 1
+            names.of(first)
         )
     });
     let active_view = player_view(&snapshot, active_player, &ctx);
@@ -544,13 +749,12 @@ fn App() -> Element {
     let hero_hand = active_view.hero_hand.clone();
     let specials = active_view.specials.clone();
     let acting_label = match &response {
-        Some(response) => format!("PLAYER {} RESPONDS", response.defender + 1),
-        None => format!("PLAYER {}", active_player + 1),
+        Some(response) => format!("{} RESPONDS", names.of(response.defender)),
+        None => names.of(active_player).to_string(),
     };
+    let leave_summary = report_status();
 
     rsx! {
-        document::Title { "Gemknight" }
-        style { {CSS} }
         main {
             class: if held_now.is_some() { "page-shell holding" } else { "page-shell" },
             tabindex: "0",
@@ -565,22 +769,7 @@ fn App() -> Element {
                     }
                 }
             },
-            header {
-                class: "topbar",
-                // Acts as the window title bar: drag to move, double-click to maximize.
-                onmousedown: {
-                    let window = window.clone();
-                    move |event: MouseEvent| {
-                        if event.trigger_button() == Some(MouseButton::Primary) {
-                            window.drag();
-                        }
-                    }
-                },
-                ondoubleclick: {
-                    let window = window.clone();
-                    move |_| window.toggle_maximized()
-                },
-                span { class: "wordmark", "GEMKNIGHT" }
+            TopBar {
                 div {
                     class: "turn-marker",
                     onmousedown: move |event| event.stop_propagation(),
@@ -604,16 +793,19 @@ fn App() -> Element {
                                 "END TURN · DRAW HERO ({HERO_DRAW_COST} SUP) ›"
                             }
                         }
-                    } else {
+                    } else if !game_over {
                         button {
                             class: "advance-button",
-                            disabled: game_over || response.is_some() || upkeep_blocked,
+                            disabled: response.is_some() || upkeep_blocked,
                             onclick: move |_| table.advance(),
                             if upkeep.is_some() { "PAY UPKEEP ›" } else { "NEXT PHASE ›" }
                         }
                     }
                     if let Some(winner) = winner {
-                        span { class: "winner-note", "PLAYER {winner + 1} WINS" }
+                        span { class: "winner-note", "{names.of(winner)} WINS" }
+                        if let Some(status) = report_status() {
+                            span { class: "report-note", "{status}" }
+                        }
                     } else if idle {
                         span { class: "auto-advance-note", "NO ACTIONS · SKIPPING" }
                     }
@@ -622,28 +814,50 @@ fn App() -> Element {
                     class: "restart-control",
                     onmousedown: move |event| event.stop_propagation(),
                     ondoubleclick: move |event| event.stop_propagation(),
-                    if confirm_restart() {
-                        span { class: "restart-question", "DISCARD THIS GAME?" }
-                        button {
-                            class: "restart-button restart-confirm",
-                            onclick: move |_| {
-                                confirm_restart.set(false);
-                                table.restart();
-                            },
-                            "NEW GAME"
-                        }
-                        button {
-                            class: "restart-button",
-                            onclick: move |_| confirm_restart.set(false),
-                            "KEEP PLAYING"
-                        }
-                    } else {
-                        button {
-                            class: "restart-button",
-                            title: "Start a new game",
-                            onclick: move |_| confirm_restart.set(true),
-                            "↻ RESTART"
-                        }
+                    match confirm() {
+                        Some(question) => rsx! {
+                            span { class: "restart-question",
+                                if question == Confirm::Restart { "DISCARD THIS GAME?" } else { "LEAVE THIS GAME?" }
+                            }
+                            button {
+                                class: "restart-button restart-confirm",
+                                onclick: move |_| {
+                                    confirm.set(None);
+                                    match question {
+                                        Confirm::Restart => table.restart(),
+                                        Confirm::Leave => on_leave.call(None),
+                                    }
+                                },
+                                if question == Confirm::Restart { "NEW GAME" } else { "TO LOBBY" }
+                            }
+                            button {
+                                class: "restart-button",
+                                onclick: move |_| confirm.set(None),
+                                "KEEP PLAYING"
+                            }
+                        },
+                        None => rsx! {
+                            button {
+                                class: "restart-button",
+                                title: "Start a new game with the same players and decks",
+                                onclick: move |_| {
+                                    if game_over { table.restart() } else { confirm.set(Some(Confirm::Restart)) }
+                                },
+                                if game_over { "↻ REMATCH" } else { "↻ RESTART" }
+                            }
+                            button {
+                                class: "restart-button",
+                                title: "Back to the lobby to change players or decks",
+                                onclick: move |_| {
+                                    if game_over {
+                                        on_leave.call(leave_summary.clone())
+                                    } else {
+                                        confirm.set(Some(Confirm::Leave))
+                                    }
+                                },
+                                "⌂ LOBBY"
+                            }
+                        },
                     }
                 }
                 div {
@@ -682,38 +896,6 @@ fn App() -> Element {
                         "{zoom_value}%"
                     }
                 }
-                div {
-                    class: "window-controls",
-                    onmousedown: move |event| event.stop_propagation(),
-                    ondoubleclick: move |event| event.stop_propagation(),
-                    button {
-                        class: "window-button",
-                        title: "Minimize",
-                        onclick: {
-                            let window = window.clone();
-                            move |_| window.window.set_minimized(true)
-                        },
-                        "—"
-                    }
-                    button {
-                        class: "window-button",
-                        title: "Maximize",
-                        onclick: {
-                            let window = window.clone();
-                            move |_| window.toggle_maximized()
-                        },
-                        "□"
-                    }
-                    button {
-                        class: "window-button window-close",
-                        title: "Close",
-                        onclick: {
-                            let window = window.clone();
-                            move |_| window.close()
-                        },
-                        "✕"
-                    }
-                }
             }
             section {
                 class: "table-layout",
@@ -722,7 +904,7 @@ fn App() -> Element {
                 FieldRow {
                     key: "{opponent}",
                     view: opponent_view,
-                    name: format!("PLAYER {} · OPPONENT", opponent + 1),
+                    name: format!("{} · OPPONENT", names.of(opponent)),
                     active: false,
                     held: held_now,
                     targets: targets.clone(),
@@ -734,7 +916,7 @@ fn App() -> Element {
                             if response.unblockable { " · UNBLOCKABLE" }
                             if response.taunted { " · TAUNTED" }
                         }
-                        span { class: "response-prompt", "PLAYER {response.defender + 1}, RESPOND:" }
+                        span { class: "response-prompt", "{names.of(response.defender)}, RESPOND:" }
                         for (action, label) in response.options.clone() {
                             button {
                                 class: "chip-button response-button",
@@ -786,7 +968,7 @@ fn App() -> Element {
                 FieldRow {
                     key: "{active_player}",
                     view: active_view,
-                    name: format!("PLAYER {} · YOUR TURN", active_player + 1),
+                    name: format!("{} · YOUR TURN", names.of(active_player)),
                     active: true,
                     held: held_now,
                     targets,
@@ -800,17 +982,18 @@ fn App() -> Element {
     }
 }
 
-fn load_game() -> Game {
-    let root = env!("CARGO_MANIFEST_DIR");
-    let mut game = Game::from_yaml_files(
-        format!("{root}/data/cards.yaml"),
-        format!("{root}/data/decks.yaml"),
-        GameConfig::default(),
-    )
-    .expect("bundled card catalog and decks should be valid");
-    game.load_hero_abilities(format!("{root}/data/abilities.yaml"))
-        .expect("bundled hero abilities should be valid");
-    game
+fn read_data(file: &str) -> String {
+    let path = format!("{}/data/{file}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("could not read {path}: {error}"))
+}
+
+/// Deals a game for the chosen decks, or says why the decks don't work.
+fn new_game(setup: &MatchSetup) -> Result<Game, String> {
+    let mut game = Game::from_decks(&read_data("cards.yaml"), setup.decks.clone(), GameConfig::default())
+        .map_err(|error| format!("Those decks can't be played: {error}"))?;
+    game.load_hero_abilities(format!("{}/data/abilities.yaml", env!("CARGO_MANIFEST_DIR")))
+        .map_err(|error| format!("Hero abilities failed to load: {error}"))?;
+    Ok(game)
 }
 
 // ---------------------------------------------------------------------------
@@ -1686,6 +1869,7 @@ fn AbilityButton(hero: HeroId, ability: AbilityView, compact: bool) -> Element {
 #[component]
 fn HeroInspector(hero: HeroView) -> Element {
     let table = use_context::<Table>();
+    let names = use_context::<PlayerNames>();
     let id = hero.definition.id;
     let commander = hero.commander;
     let definition = hero.definition.clone();
@@ -1784,7 +1968,7 @@ fn HeroInspector(hero: HeroView) -> Element {
                         "×"
                     }
                     p { class: "inspector-eyebrow",
-                        "PLAYER {hero.owner + 1}"
+                        "{names.of(hero.owner)}"
                         if commander { " · COMMANDER" }
                     }
                     h1 { "{definition.name}" }

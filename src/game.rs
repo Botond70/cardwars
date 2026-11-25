@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
+pub use gemknight_api::DeckList;
 use rand::Rng;
 use rand::seq::SliceRandom;
 use serde::Deserialize;
@@ -422,19 +423,18 @@ struct EquipmentCardFile {
     heroes: Vec<HeroId>,
 }
 
+/// `decks.yaml`: the preset decks. Each entry is a [`DeckList`]; repeat a
+/// card id to put several copies in a deck.
 #[derive(Debug, Deserialize)]
 struct DeckFile {
-    players: Vec<PlayerDeckFile>,
+    players: Vec<DeckList>,
 }
 
-#[derive(Debug, Deserialize)]
-struct PlayerDeckFile {
-    commander: HeroId,
-    hero_ids: Vec<HeroId>,
-    #[serde(default)]
-    special_hero_ids: Vec<HeroId>,
-    /// Repeat an id to put several copies in the deck.
-    card_ids: Vec<CardId>,
+/// The preset decks listed in a `decks.yaml`, in file order.
+pub fn decks_from_yaml(decks_yaml: &str) -> Result<Vec<DeckList>, GameError> {
+    serde_yaml::from_str::<DeckFile>(decks_yaml)
+        .map(|file| file.players)
+        .map_err(|error| GameError::InvalidSetup(format!("invalid deck YAML: {error}")))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1022,15 +1022,27 @@ impl Game {
         Self::from_yaml_strs(&cards_yaml, &decks_yaml, config)
     }
 
+    /// A game between the first two decks of a decks file.
     pub fn from_yaml_strs(
         cards_yaml: &str,
         decks_yaml: &str,
         config: GameConfig,
     ) -> Result<Self, GameError> {
+        let decks: [DeckList; 2] = decks_from_yaml(decks_yaml)?.try_into().map_err(|_| {
+            GameError::InvalidSetup("deck YAML must define exactly two players".into())
+        })?;
+        Self::from_decks(cards_yaml, decks, config)
+    }
+
+    /// A game between two chosen decks (presets or a player's own),
+    /// resolved against the card catalog.
+    pub fn from_decks(
+        cards_yaml: &str,
+        decks: [DeckList; 2],
+        config: GameConfig,
+    ) -> Result<Self, GameError> {
         let card_file: CardCatalogFile = serde_yaml::from_str(cards_yaml)
             .map_err(|error| GameError::InvalidSetup(format!("invalid card YAML: {error}")))?;
-        let deck_file: DeckFile = serde_yaml::from_str(decks_yaml)
-            .map_err(|error| GameError::InvalidSetup(format!("invalid deck YAML: {error}")))?;
 
         let mut hero_ids = HashSet::new();
         let mut heroes_by_id = HashMap::new();
@@ -1091,24 +1103,11 @@ impl Game {
             )?;
         }
 
-        if deck_file.players.len() != 2 {
-            return Err(GameError::InvalidSetup(
-                "deck YAML must define exactly two players".into(),
-            ));
-        }
-        let mut deck_files = deck_file.players.into_iter();
-        let first = resolve_player_deck(
-            deck_files.next().expect("two players were checked"),
-            &cards_by_id,
-            &heroes_by_id,
-            &special_heroes_by_id,
-        )?;
-        let second = resolve_player_deck(
-            deck_files.next().expect("two players were checked"),
-            &cards_by_id,
-            &heroes_by_id,
-            &special_heroes_by_id,
-        )?;
+        let [first, second] = decks;
+        let first =
+            resolve_player_deck(first, &cards_by_id, &heroes_by_id, &special_heroes_by_id)?;
+        let second =
+            resolve_player_deck(second, &cards_by_id, &heroes_by_id, &special_heroes_by_id)?;
         Self::new([first, second], config)
     }
 
@@ -3454,7 +3453,7 @@ fn insert_catalog_card(
 }
 
 fn resolve_player_deck(
-    deck: PlayerDeckFile,
+    deck: DeckList,
     cards_by_id: &HashMap<CardId, MixedCard>,
     heroes_by_id: &HashMap<HeroId, HeroDefinition>,
     special_heroes_by_id: &HashMap<HeroId, HeroDefinition>,

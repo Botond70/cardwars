@@ -12,6 +12,20 @@ dx serve --platform desktop
 
 You can also compile and launch it with `cargo run`.
 
+## Accounts server
+
+Players log in from the lobby, so start the account server first (from the repository root):
+
+```sh
+cargo run -p gemknight-server
+```
+
+It listens on `127.0.0.1:3000` and keeps users, sessions, custom decks and match results in `gemknight.db`. Set `GEMKNIGHT_ADDR`, `GEMKNIGHT_DB` or `GEMKNIGHT_CARDS` to change the address, database file or card catalog. The game finds the server through `GEMKNIGHT_SERVER` (default `http://127.0.0.1:3000`).
+
+In the lobby each seat logs in, registers or plays as a guest, then picks a deck: the presets from `data/decks.yaml`, or the player's own decks saved on the server (`POST /api/decks`; there is no deck editor yet). When a game between two logged-in players ends, the result is recorded for both and their win/loss records update. Guest games aren't recorded.
+
+The workspace has three crates: `gemknight` (the game), `server/` (the account server) and `api/` (request/response types and validation shared by both). The server's routes are listed in `server/src/lib.rs`.
+
 ## Test
 
 ```sh

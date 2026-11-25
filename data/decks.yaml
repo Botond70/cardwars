@@ -1,7 +1,8 @@
 # Repeat a card id to put several copies in a mixed deck (40 cards each).
 players:
   # Lovagrend: Moris Jadelion commands the knights.
-  - commander: 1
+  - name: Lovagrend
+    commander: 1
     hero_ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     special_hero_ids: [50, 51, 52]
     card_ids: [
@@ -17,7 +18,8 @@ players:
 
   # Lidércek: Leo Gulae commands the wraiths. Only 13 sample cards suit
   # them, so the deck runs several copies of each.
-  - commander: 101
+  - name: Lidércek
+    commander: 101
     hero_ids: [101, 102, 103, 104, 105, 106, 107, 108, 109, 11]
     special_hero_ids: [150, 151, 152, 153]
     card_ids: [
