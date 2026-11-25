@@ -24,6 +24,14 @@ It listens on `127.0.0.1:3000` and keeps users, sessions, custom decks and match
 
 In the lobby each seat logs in, registers or plays as a guest, then picks a deck: the presets from `data/decks.yaml`, or the player's own decks saved on the server (`POST /api/decks`; there is no deck editor yet). When a game between two logged-in players ends, the result is recorded for both and their win/loss records update. Guest games aren't recorded.
 
+### Online matches
+
+Switch the lobby to **Online** to play someone on another computer. Log in, pick a deck, then **Open a match** and wait, or **Join** one from the open list. Your unfinished matches are listed under *games in progress*, so leaving with **⌂ Lobby** loses nothing; **⚑ Forfeit** gives the match away.
+
+How it works: both computers deal the same game from the two decks and the match's seed (`GameConfig::seed`), then apply the same ordered move log (`game::Move`). The server runs the rules engine too, so it refuses illegal or out-of-turn moves and records the result when the game ends. Clients poll for the opponent's moves twice a second. Both players and the server need identical `cards.yaml` and `abilities.yaml`; the lobby refuses to start a match if they differ.
+
+Each client holds the full game, so a modified client could read the opponent's hand. That's acceptable between friends; a public server would need to send each player only what they may see.
+
 The workspace has three crates: `gemknight` (the game), `server/` (the account server) and `api/` (request/response types and validation shared by both). The server's routes are listed in `server/src/lib.rs`.
 
 ## Test

@@ -85,6 +85,98 @@ pub struct MatchRecorded {
     pub players: [UserProfile; 2],
 }
 
+// ---------------------------------------------------------------------------
+// Online matches
+// ---------------------------------------------------------------------------
+//
+// A match is a room on the server. Its host creates it with a deck (seat 0)
+// and waits; another player joins with theirs (seat 1) and the match starts.
+// Both clients build the same game from the two decks and the match seed,
+// then apply the same ordered move log. The server keeps that log, refuses
+// illegal or out-of-turn moves, and records the result when the game ends.
+//
+// Move types are generic (`M`) so this crate needn't know the game's moves;
+// the game and the server both use `gemknight::game::Move`.
+
+pub type MatchId = i64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchStatus {
+    /// Created, waiting for a second player.
+    Waiting,
+    Active,
+    Finished,
+}
+
+/// An open match in the lobby list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenMatch {
+    pub id: MatchId,
+    pub host: String,
+    pub deck: String,
+    pub created_at: i64,
+}
+
+/// Body of `POST /api/games` (create) and `POST /api/games/{id}/join`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeckChoiceBody {
+    pub deck: DeckList,
+}
+
+/// A match as one of its players sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchInfo {
+    pub id: MatchId,
+    pub status: MatchStatus,
+    /// Usernames by seat; seat 1 is empty while waiting.
+    pub players: [Option<String>; 2],
+    pub decks: [Option<DeckList>; 2],
+    /// Seeds the game's shuffles and dice, identical for both players.
+    pub seed: u64,
+    /// The caller's seat.
+    pub your_seat: usize,
+    pub winner: Option<usize>,
+    /// The match ended because the loser gave up.
+    pub forfeit: bool,
+    /// Fingerprint of the server's rules data; clients with different card
+    /// files can't stay in step.
+    pub data_version: u64,
+}
+
+/// `GET /api/games/{id}?since=n`: the match and every move from `since` on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchUpdate<M> {
+    pub info: MatchInfo,
+    pub moves: Vec<SeatMove<M>>,
+    /// Length of the whole log.
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatMove<M> {
+    pub seat: usize,
+    #[serde(rename = "move")]
+    pub mv: M,
+}
+
+/// Body of `POST /api/games/{id}/moves`. `index` must equal the current log
+/// length, so a move made on a stale table is refused rather than misplaced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovePost<M> {
+    pub index: usize,
+    #[serde(rename = "move")]
+    pub mv: M,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveAccepted {
+    /// The new log length.
+    pub total: usize,
+    pub status: MatchStatus,
+    pub winner: Option<usize>,
+}
+
 /// Body of every error response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorBody {

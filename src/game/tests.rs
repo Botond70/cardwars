@@ -59,6 +59,7 @@ fn config() -> GameConfig {
         starting_hand_size: 0,
         starting_hero_hand: 15,
         first_player: Some(0),
+        seed: None,
     }
 }
 
@@ -1407,4 +1408,131 @@ fn yaml_deck_requires_commander_to_be_in_hero_roster() {
             error,
             GameError::InvalidSetup(message) if message.contains("commander id 1 must be included in hero_ids")
     ));
+}
+
+// -- Online play: seeds and move logs ----------------------------------------
+
+fn seeded(seed: u64) -> Game {
+    bundled(GameConfig {
+        seed: Some(seed),
+        ..GameConfig::default()
+    })
+}
+
+/// Everything a player could see, to compare two games.
+fn fingerprint(game: &Game) -> String {
+    format!(
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        game.events(),
+        [game.hand(0), game.hand(1)],
+        [game.hero_hand(0), game.hero_hand(1)],
+        [game.field(0), game.field(1)],
+        [game.supply(0), game.supply(1)],
+        game.phase(),
+        game.active_player(),
+    )
+}
+
+/// Plays a few turns with whatever is legal, logging every move.
+fn play_some_moves(game: &mut Game, turns: u32) -> Vec<(PlayerId, Move)> {
+    let mut log = Vec::new();
+    while game.turn() <= turns && game.winner().is_none() {
+        let seat = game.acting_player();
+        let hand = if game.phase() == Phase::Main {
+            game.hero_hand(seat).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let summon = hand
+            .into_iter()
+            .flat_map(|hero| {
+                Game::ROLES.map(|role| Move::Act {
+                    action: Action::Summon {
+                        hero: hero.id,
+                        role,
+                        slot: None,
+                    },
+                })
+            })
+            .find(|&mv| game.clone().apply_move(seat, mv).is_ok());
+        let attack = (game.phase() == Phase::Combat)
+            .then(|| {
+                let mine = game.field(seat).unwrap_or_default();
+                let theirs = game.field(1 - seat).unwrap_or_default();
+                mine.iter()
+                    .flat_map(|(attacker, ..)| {
+                        theirs.iter().map(move |(target, ..)| Move::Act {
+                            action: Action::Attack {
+                                attacker: *attacker,
+                                target: *target,
+                            },
+                        })
+                    })
+                    .find(|&mv| game.clone().apply_move(seat, mv).is_ok())
+            })
+            .flatten();
+        let pass = game
+            .pending_attack()
+            .map(|_| Move::Act {
+                action: Action::PassResponse,
+            });
+        let mv = pass.or(summon).or(attack).unwrap_or(Move::Advance);
+        game.apply_move(seat, mv).unwrap();
+        log.push((seat, mv));
+    }
+    log
+}
+
+#[test]
+fn same_seed_deals_the_same_game() {
+    assert_eq!(fingerprint(&seeded(7)), fingerprint(&seeded(7)));
+    assert_ne!(
+        fingerprint(&seeded(7)),
+        fingerprint(&seeded(8)),
+        "different seeds should (almost surely) deal differently"
+    );
+}
+
+#[test]
+fn replaying_a_move_log_rebuilds_the_same_table() {
+    let mut original = seeded(42);
+    let log = play_some_moves(&mut original, 8);
+    assert!(log.len() > 10, "the scripted game should make real moves");
+    let mut replay = seeded(42);
+    for &(seat, mv) in &log {
+        replay.apply_move(seat, mv).unwrap();
+    }
+    assert_eq!(fingerprint(&replay), fingerprint(&original));
+}
+
+#[test]
+fn moves_from_the_wrong_seat_are_refused_and_change_nothing() {
+    let mut game = seeded(3);
+    let idle = 1 - game.acting_player();
+    let before = fingerprint(&game);
+    assert_eq!(game.apply_move(idle, Move::Advance), Err(GameError::WrongPlayer));
+    assert_eq!(fingerprint(&game), before);
+}
+
+#[test]
+fn moves_survive_json() {
+    let moves = [
+        Move::Advance,
+        Move::Act {
+            action: Action::Summon {
+                hero: 3,
+                role: Role::Defender,
+                slot: Some(2),
+            },
+        },
+        Move::Act {
+            action: Action::EndTurn {
+                draw: DrawSource::Hero,
+            },
+        },
+    ];
+    for mv in moves {
+        let json = serde_json::to_string(&mv).unwrap();
+        assert_eq!(serde_json::from_str::<Move>(&json).unwrap(), mv, "{json}");
+    }
 }

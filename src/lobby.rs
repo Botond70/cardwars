@@ -1,11 +1,13 @@
-//! The lobby: each of the two hot-seat players logs in (or registers, or
-//! plays as a guest) and picks a deck before the game starts.
+//! The lobby. Hot-seat: each of the two players at this computer logs in
+//! (or registers, or plays as a guest) and picks a deck. Online: one player
+//! logs in, then opens a match and waits, joins someone else's, or resumes
+//! one of their own.
 
 use dioxus::prelude::*;
 use gemknight::game::DeckList;
 use gemknight_api::{
-    AuthResponse, Credentials, DeckId, SavedDeck, UserProfile, validate_password,
-    validate_username,
+    AuthResponse, Credentials, DeckId, MatchId, MatchInfo, MatchStatus, OpenMatch, SavedDeck,
+    UserProfile, validate_password, validate_username,
 };
 
 use crate::online::Client;
@@ -121,6 +123,51 @@ pub struct MatchSetup {
     pub decks: [DeckList; 2],
     /// Session tokens of logged-in seats; both are needed to record the result.
     pub tokens: [Option<String>; 2],
+    /// Fixed for online matches so both tables deal the same cards.
+    pub seed: Option<u64>,
+    /// Set when this computer plays one seat of an online match.
+    pub online: Option<OnlineMatch>,
+}
+
+/// This computer's place in an online match.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnlineMatch {
+    pub id: MatchId,
+    /// The seat this computer plays.
+    pub seat: usize,
+    pub token: String,
+}
+
+impl MatchSetup {
+    /// The game for a started online match, as the server describes it.
+    fn from_online(info: &MatchInfo, token: &str) -> Result<Self, String> {
+        let name = |seat: usize| info.players[seat].clone().unwrap_or_else(|| "?".into());
+        let deck = |seat: usize| {
+            info.decks[seat]
+                .clone()
+                .ok_or_else(|| "That match is still waiting for a second player.".to_string())
+        };
+        let mut tokens = [None, None];
+        tokens[info.your_seat] = Some(token.to_string());
+        Ok(Self {
+            names: [name(0), name(1)],
+            decks: [deck(0)?, deck(1)?],
+            tokens,
+            seed: Some(info.seed),
+            online: Some(OnlineMatch {
+                id: info.id,
+                seat: info.your_seat,
+                token: token.to_string(),
+            }),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum LobbyMode {
+    #[default]
+    HotSeat,
+    Online,
 }
 
 /// Builds the match from both seats, or says what is missing.
@@ -144,12 +191,19 @@ fn match_setup(seats: &[Seat; 2], presets: &[DeckList]) -> Result<MatchSetup, St
         names: names.try_into().expect("two seats"),
         decks: decks.try_into().expect("two seats"),
         tokens: [seats[0].token(), seats[1].token()],
+        seed: None,
+        online: None,
     })
 }
 
 #[component]
 pub fn Lobby(
     seats: Signal<[Seat; 2]>,
+    /// The account playing online (seat 0 is used; seat 1 stays empty).
+    online_seats: Signal<[Seat; 2]>,
+    mode: Signal<LobbyMode>,
+    /// Fingerprint of this computer's rules data, to compare with the server.
+    data_version: u64,
     presets: Vec<DeckList>,
     /// Checks the setup can become a game; returns why not.
     check: Callback<MatchSetup, Option<String>>,
@@ -162,20 +216,50 @@ pub fn Lobby(
     let ready = match_setup(&current, &presets);
     let both_seated = current.iter().all(|seat| seat.account.is_some());
     let recorded = current.iter().all(|seat| seat.token().is_some());
+    let online = mode() == LobbyMode::Online;
+    let mut mode = mode;
 
     rsx! {
         section { class: "lobby",
             div { class: "lobby-intro",
                 h1 { "GEMKNIGHT" }
-                p { "Two players, one table. Log in or register in each seat, pick a deck, and start." }
+                p {
+                    if online {
+                        "Play someone on another computer: open a match, or join one."
+                    } else {
+                        "Two players, one table. Log in or register in each seat, pick a deck, and start."
+                    }
+                }
                 p { class: "lobby-server", "Account server: {client.base()}" }
+            }
+            div { class: "lobby-modes",
+                button {
+                    class: if online { "seat-tab" } else { "seat-tab active" },
+                    onclick: move |_| mode.set(LobbyMode::HotSeat),
+                    "HOT-SEAT · ONE COMPUTER"
+                }
+                button {
+                    class: if online { "seat-tab active" } else { "seat-tab" },
+                    onclick: move |_| mode.set(LobbyMode::Online),
+                    "ONLINE"
+                }
             }
             if let Some(notice) = notice {
                 p { class: "lobby-notice", "{notice}" }
             }
+            if online {
+                OnlineLobby { seats: online_seats, presets: presets.clone(), data_version, check, on_start }
+            } else {
             div { class: "lobby-seats",
                 for index in 0..2usize {
-                    SeatPanel { key: "{index}", index, seats, presets: presets.clone() }
+                    SeatPanel {
+                        key: "{index}",
+                        index,
+                        seats,
+                        presets: presets.clone(),
+                        label: format!("SEAT {}", index + 1),
+                        allow_guest: true,
+                    }
                 }
             }
             div { class: "lobby-start",
@@ -207,6 +291,7 @@ pub fn Lobby(
                     p { class: "lobby-error", "{text}" }
                 }
             }
+            }
         }
     }
 }
@@ -218,7 +303,13 @@ enum FormMode {
 }
 
 #[component]
-fn SeatPanel(index: usize, seats: Signal<[Seat; 2]>, presets: Vec<DeckList>) -> Element {
+fn SeatPanel(
+    index: usize,
+    seats: Signal<[Seat; 2]>,
+    presets: Vec<DeckList>,
+    label: String,
+    allow_guest: bool,
+) -> Element {
     let client = use_context::<Client>();
     let mut username = use_signal(String::new);
     let mut password = use_signal(String::new);
@@ -304,7 +395,7 @@ fn SeatPanel(index: usize, seats: Signal<[Seat; 2]>, presets: Vec<DeckList>) -> 
 
     rsx! {
         article { class: "seat-panel",
-            p { class: "seat-label", "SEAT {index + 1}" }
+            p { class: "seat-label", "{label}" }
             match seat.account.clone() {
                 Some(account) => {
                     let options = seat.deck_options(&presets);
@@ -389,18 +480,242 @@ fn SeatPanel(index: usize, seats: Signal<[Seat; 2]>, presets: Vec<DeckList>) -> 
                         if let Some(text) = error() {
                             p { class: "seat-error", "{text}" }
                         }
-                        button {
-                            class: "seat-button seat-secondary",
-                            onclick: move |_| {
-                                let mut all = seats.write();
-                                all[index].account = Some(Account::Guest);
-                                all[index].deck.get_or_insert(DeckChoice::Preset(index));
-                            },
-                            "PLAY AS GUEST"
+                        if allow_guest {
+                            button {
+                                class: "seat-button seat-secondary",
+                                onclick: move |_| {
+                                    let mut all = seats.write();
+                                    all[index].account = Some(Account::Guest);
+                                    all[index].deck.get_or_insert(DeckChoice::Preset(index));
+                                },
+                                "PLAY AS GUEST"
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Online
+// ---------------------------------------------------------------------------
+
+/// How often the online lobby refreshes the match lists.
+const LOBBY_POLL: std::time::Duration = std::time::Duration::from_millis(1500);
+
+#[component]
+fn OnlineLobby(
+    seats: Signal<[Seat; 2]>,
+    presets: Vec<DeckList>,
+    data_version: u64,
+    check: Callback<MatchSetup, Option<String>>,
+    on_start: EventHandler<MatchSetup>,
+) -> Element {
+    let client = use_context::<Client>();
+    let mut open = use_signal(Vec::<OpenMatch>::new);
+    let mut mine = use_signal(Vec::<MatchInfo>::new);
+    let mut error = use_signal(|| None::<String>);
+    let mut busy = use_signal(|| false);
+    let seat = seats.read()[0].clone();
+    let token = seat.token();
+    let deck = seat.deck_list(&presets);
+
+    // Starts the game for a match that is under way, after checking both
+    // computers agree on the rules.
+    let start = move |info: MatchInfo, token: String| {
+        // A local copy keeps this closure `Fn`, so every button can share it.
+        let mut error = error;
+        if info.data_version != data_version {
+            error.set(Some(
+                "Your card files differ from the server's, so the two tables would drift apart. Update the game data first.".into(),
+            ));
+            return;
+        }
+        let setup = match MatchSetup::from_online(&info, &token) {
+            Ok(setup) => setup,
+            Err(problem) => {
+                error.set(Some(problem));
+                return;
+            }
+        };
+        match check(setup.clone()) {
+            Some(problem) => error.set(Some(problem)),
+            None => on_start.call(setup),
+        }
+    };
+
+    // Keep the lists fresh; when someone joins our open match, start it.
+    let poll_client = client.clone();
+    use_future(move || {
+        let client = poll_client.clone();
+        async move {
+            loop {
+                let token = seats.peek()[0].token();
+                if let Some(token) = token {
+                    let waiting_before: Vec<MatchId> = mine
+                        .peek()
+                        .iter()
+                        .filter(|info| info.status == MatchStatus::Waiting)
+                        .map(|info| info.id)
+                        .collect();
+                    match client.my_matches(&token).await {
+                        Ok(matches) => {
+                            let joined = matches.iter().find(|info| {
+                                info.status == MatchStatus::Active && waiting_before.contains(&info.id)
+                            });
+                            if let Some(info) = joined.cloned() {
+                                start(info, token.clone());
+                                return;
+                            }
+                            mine.set(matches);
+                        }
+                        Err(problem) => error.set(Some(problem)),
+                    }
+                    match client.open_matches(&token).await {
+                        Ok(list) => open.set(list),
+                        Err(problem) => error.set(Some(problem)),
+                    }
+                }
+                tokio::time::sleep(LOBBY_POLL).await;
+            }
+        }
+    });
+
+    let waiting = mine()
+        .into_iter()
+        .find(|info| info.status == MatchStatus::Waiting);
+    let resumable: Vec<MatchInfo> = mine()
+        .into_iter()
+        .filter(|info| info.status == MatchStatus::Active)
+        .collect();
+    let open_list = open();
+
+    let create = {
+        let client = client.clone();
+        let token = token.clone();
+        let deck = deck.clone();
+        move |_| {
+            let (Some(token), Some(deck)) = (token.clone(), deck.clone()) else {
+                return;
+            };
+            let client = client.clone();
+            busy.set(true);
+            error.set(None);
+            spawn(async move {
+                match client.create_match(&token, &deck).await {
+                    Ok(info) => mine.write().push(info),
+                    Err(problem) => error.set(Some(problem)),
+                }
+                busy.set(false);
+            });
+        }
+    };
+
+    rsx! {
+        div { class: "lobby-seats online-seats",
+            SeatPanel {
+                index: 0,
+                seats,
+                presets: presets.clone(),
+                label: "YOUR ACCOUNT".to_string(),
+                allow_guest: false,
+            }
+            if let Some(token) = token.clone() {
+                article { class: "seat-panel match-panel",
+                    p { class: "seat-label", "MATCHES" }
+                    if let Some(room) = waiting {
+                        div { class: "match-waiting",
+                            p { class: "seat-name", "Waiting for an opponent…" }
+                            p { class: "seat-hint", "Your match is open with {room.decks[0].as_ref().map(|d| d.name.clone()).unwrap_or_default()}. It starts as soon as someone joins." }
+                            button {
+                                class: "seat-button seat-secondary",
+                                onclick: {
+                                    let client = client.clone();
+                                    let token = token.clone();
+                                    move |_| {
+                                        let client = client.clone();
+                                        let token = token.clone();
+                                        let id = room.id;
+                                        spawn(async move {
+                                            match client.cancel_match(&token, id).await {
+                                                Ok(()) => mine.write().retain(|info| info.id != id),
+                                                Err(problem) => error.set(Some(problem)),
+                                            }
+                                        });
+                                    }
+                                },
+                                "CANCEL MATCH"
+                            }
+                        }
+                    } else {
+                        button {
+                            class: "seat-button",
+                            disabled: busy() || deck.is_none(),
+                            onclick: create,
+                            "OPEN A MATCH"
+                        }
+                    }
+                    if !resumable.is_empty() {
+                        p { class: "match-heading", "YOUR GAMES IN PROGRESS" }
+                        for info in resumable {
+                            div { key: "{info.id}", class: "match-row",
+                                span { class: "match-name",
+                                    "vs {info.players[1 - info.your_seat].clone().unwrap_or_default()}"
+                                }
+                                button {
+                                    class: "seat-button match-button",
+                                    onclick: {
+                                        let token = token.clone();
+                                        let info = info.clone();
+                                        move |_| start(info.clone(), token.clone())
+                                    },
+                                    "RESUME"
+                                }
+                            }
+                        }
+                    }
+                    p { class: "match-heading", "OPEN MATCHES" }
+                    if open_list.is_empty() {
+                        p { class: "seat-hint", "Nobody is waiting right now. Open a match and share your username." }
+                    }
+                    for room in open_list {
+                        div { key: "{room.id}", class: "match-row",
+                            span { class: "match-name", "{room.host}" }
+                            span { class: "match-deck", "{room.deck}" }
+                            button {
+                                class: "seat-button match-button",
+                                disabled: busy() || deck.is_none(),
+                                onclick: {
+                                    let client = client.clone();
+                                    let token = token.clone();
+                                    let deck = deck.clone();
+                                    move |_| {
+                                        let Some(deck) = deck.clone() else { return };
+                                        let client = client.clone();
+                                        let token = token.clone();
+                                        let id = room.id;
+                                        busy.set(true);
+                                        error.set(None);
+                                        spawn(async move {
+                                            match client.join_match(&token, id, &deck).await {
+                                                Ok(info) => start(info, token),
+                                                Err(problem) => error.set(Some(problem)),
+                                            }
+                                            busy.set(false);
+                                        });
+                                    }
+                                },
+                                "JOIN"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(text) = error() {
+            p { class: "lobby-error", "{text}" }
         }
     }
 }

@@ -1683,6 +1683,7 @@ dependencies = [
  "regex",
  "reqwest",
  "serde",
+ "serde_json",
  "serde_yaml",
  "tokio",
 ]
@@ -1700,6 +1701,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "axum",
+ "gemknight",
  "gemknight-api",
  "http-body-util",
  "rand 0.9.5",

@@ -3,8 +3,10 @@
 //! The server address comes from `GEMKNIGHT_SERVER`, by default
 //! `http://127.0.0.1:3000`.
 
+use gemknight::game::{DeckList, Move};
 use gemknight_api::{
-    AuthResponse, Credentials, ErrorBody, MatchRecorded, MatchReport, SavedDeck,
+    AuthResponse, Credentials, DeckChoiceBody, ErrorBody, MatchId, MatchInfo, MatchRecorded,
+    MatchReport, MatchUpdate, MoveAccepted, MovePost, OpenMatch, SavedDeck,
 };
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -58,6 +60,71 @@ impl Client {
     pub async fn report_match(&self, report: &MatchReport) -> Result<MatchRecorded, String> {
         self.json(self.http.post(self.url("/api/matches")).json(report))
             .await
+    }
+
+    // -- Online matches --------------------------------------------------
+
+    pub async fn open_matches(&self, token: &str) -> Result<Vec<OpenMatch>, String> {
+        self.json(self.http.get(self.url("/api/games/open")).bearer_auth(token))
+            .await
+    }
+
+    pub async fn my_matches(&self, token: &str) -> Result<Vec<MatchInfo>, String> {
+        self.json(self.http.get(self.url("/api/games/mine")).bearer_auth(token))
+            .await
+    }
+
+    pub async fn create_match(&self, token: &str, deck: &DeckList) -> Result<MatchInfo, String> {
+        let body = DeckChoiceBody { deck: deck.clone() };
+        self.json(self.http.post(self.url("/api/games")).bearer_auth(token).json(&body))
+            .await
+    }
+
+    pub async fn join_match(
+        &self,
+        token: &str,
+        id: MatchId,
+        deck: &DeckList,
+    ) -> Result<MatchInfo, String> {
+        let body = DeckChoiceBody { deck: deck.clone() };
+        let url = self.url(&format!("/api/games/{id}/join"));
+        self.json(self.http.post(url).bearer_auth(token).json(&body))
+            .await
+    }
+
+    pub async fn match_update(
+        &self,
+        token: &str,
+        id: MatchId,
+        since: usize,
+    ) -> Result<MatchUpdate<Move>, String> {
+        let url = self.url(&format!("/api/games/{id}?since={since}"));
+        self.json(self.http.get(url).bearer_auth(token)).await
+    }
+
+    pub async fn post_move(
+        &self,
+        token: &str,
+        id: MatchId,
+        index: usize,
+        mv: Move,
+    ) -> Result<MoveAccepted, String> {
+        let url = self.url(&format!("/api/games/{id}/moves"));
+        let body = MovePost { index, mv };
+        self.json(self.http.post(url).bearer_auth(token).json(&body))
+            .await
+    }
+
+    pub async fn forfeit_match(&self, token: &str, id: MatchId) -> Result<MatchInfo, String> {
+        let url = self.url(&format!("/api/games/{id}/forfeit"));
+        self.json(self.http.post(url).bearer_auth(token)).await
+    }
+
+    pub async fn cancel_match(&self, token: &str, id: MatchId) -> Result<(), String> {
+        let url = self.url(&format!("/api/games/{id}"));
+        self.send(self.http.delete(url).bearer_auth(token))
+            .await
+            .map(drop)
     }
 
     async fn json<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, String> {

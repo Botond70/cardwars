@@ -380,3 +380,15 @@ button { font: inherit; }
 .lobby-note { margin: 0; color: var(--muted); font-size: 12px; }
 .report-note { color: #a9d2a3; }
 .topbar-spacer { flex: 1; }
+
+/* --- Online lobby: mode switch, match lists ------------------------------- */
+.lobby-modes { width: min(420px, 100%); display: flex; gap: 4px; }
+.online-seats { align-items: start; }
+.match-panel { gap: 8px; }
+.match-heading { margin: 10px 0 0; color: var(--muted); font: 500 8px var(--mono); letter-spacing: 1px; }
+.match-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); }
+.match-name { color: #f1ecdf; font-size: 14px; overflow-wrap: anywhere; }
+.match-deck { color: var(--muted); font: 500 9px var(--mono); letter-spacing: .6px; }
+.match-button { margin-left: auto; padding: 6px 14px; }
+.match-waiting { display: flex; flex-direction: column; gap: 8px; }
+.waiting-note { color: #a9c7e8; }

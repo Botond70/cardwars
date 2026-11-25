@@ -14,10 +14,23 @@
 //! | DELETE | `/api/decks/{id}`  | 🔒 | → 204                                |
 //! | POST   | `/api/matches`     |    | `MatchReport` → 201 `MatchRecorded`  |
 //!
+//! Online matches (all 🔒; see [`games`] and `gemknight_api`):
+//!
+//! | Method | Path                       | Body → Response                         |
+//! |--------|----------------------------|-----------------------------------------|
+//! | GET    | `/api/games/open`          | → `[OpenMatch]`                         |
+//! | GET    | `/api/games/mine`          | → `[MatchInfo]` (unfinished)            |
+//! | POST   | `/api/games`               | `DeckChoiceBody` → 201 `MatchInfo`      |
+//! | POST   | `/api/games/{id}/join`     | `DeckChoiceBody` → `MatchInfo`          |
+//! | GET    | `/api/games/{id}?since=n`  | → `MatchUpdate<Move>`                   |
+//! | POST   | `/api/games/{id}/moves`    | `MovePost<Move>` → `MoveAccepted`       |
+//! | POST   | `/api/games/{id}/forfeit`  | → `MatchInfo`                           |
+//! | DELETE | `/api/games/{id}`          | → 204 (host, before anyone joins)       |
+//!
 //! Passwords are stored as argon2id hashes; session tokens are random and
 //! only their SHA-256 hash is stored.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -33,6 +46,9 @@ use gemknight_api::{
     AuthResponse, Credentials, DeckId, DeckList, ErrorBody, MatchRecorded, MatchReport, SavedDeck,
     UserId, UserProfile, validate_deck_shape, validate_password, validate_username,
 };
+use gemknight::game::{Game, GameConfig, data_fingerprint};
+use gemknight::hero_abilities;
+use gemknight_api::MatchId;
 use rand::Rng;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
@@ -43,6 +59,8 @@ pub const SESSION_SECONDS: i64 = 30 * 24 * 60 * 60;
 /// Custom decks one user may keep.
 pub const MAX_DECKS_PER_USER: i64 = 50;
 
+mod games;
+
 // ---------------------------------------------------------------------------
 // State, database and catalog
 // ---------------------------------------------------------------------------
@@ -50,20 +68,68 @@ pub const MAX_DECKS_PER_USER: i64 = 50;
 #[derive(Clone)]
 pub struct AppState {
     db: Arc<Mutex<Connection>>,
-    catalog: Arc<Catalog>,
+    rules: Arc<Rules>,
+    /// Live online games, rebuilt from their move log when missing. Lock
+    /// order: `games` before `db`, never the other way round.
+    games: Arc<Mutex<HashMap<MatchId, Game>>>,
 }
 
 impl AppState {
-    pub fn new(db: Connection, catalog: Catalog) -> Self {
+    pub fn new(db: Connection, rules: Rules) -> Self {
         Self {
             db: Arc::new(Mutex::new(db)),
-            catalog: Arc::new(catalog),
+            rules: Arc::new(rules),
+            games: Arc::default(),
         }
     }
 
-    fn db(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         // A panic mid-query leaves nothing half-written that matters here.
         self.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn games(&self) -> MutexGuard<'_, HashMap<MatchId, Game>> {
+        self.games.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// The game rules the server needs: card ids for checking decks, and the
+/// full card and ability data for running online games.
+pub struct Rules {
+    catalog: Catalog,
+    cards_yaml: String,
+    abilities: hero_abilities::Catalog,
+    /// See [`gemknight::game::data_fingerprint`].
+    data_version: u64,
+}
+
+impl Rules {
+    pub fn from_yaml(cards_yaml: &str, abilities_yaml: &str) -> Result<Self, String> {
+        Ok(Self {
+            catalog: Catalog::from_yaml(cards_yaml)?,
+            cards_yaml: cards_yaml.to_string(),
+            abilities: hero_abilities::parse_catalog(abilities_yaml)?,
+            data_version: data_fingerprint(&[cards_yaml, abilities_yaml]),
+        })
+    }
+
+    /// Checks a deck's shape and that it names only real cards.
+    pub(crate) fn check_deck(&self, deck: &DeckList) -> Result<(), String> {
+        validate_deck_shape(deck)?;
+        self.catalog.check(deck)
+    }
+
+    /// Deals a game exactly as both clients will.
+    pub(crate) fn build_game(&self, decks: [DeckList; 2], seed: u64) -> Result<Game, String> {
+        let config = GameConfig {
+            seed: Some(seed),
+            ..GameConfig::default()
+        };
+        let mut game = Game::from_decks(&self.cards_yaml, decks, config)
+            .map_err(|error| format!("Those decks can't be played together: {error}"))?;
+        game.set_hero_abilities(self.abilities.clone())
+            .map_err(|error| format!("Hero abilities don't fit: {error}"))?;
+        Ok(game)
     }
 }
 
@@ -112,7 +178,28 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              finished_at INTEGER NOT NULL
          );
          CREATE INDEX IF NOT EXISTS matches_player1 ON matches(player1_id);
-         CREATE INDEX IF NOT EXISTS matches_player2 ON matches(player2_id);",
+         CREATE INDEX IF NOT EXISTS matches_player2 ON matches(player2_id);
+         CREATE TABLE IF NOT EXISTS games (
+             id INTEGER PRIMARY KEY,
+             host_id INTEGER NOT NULL REFERENCES users(id),
+             guest_id INTEGER REFERENCES users(id),
+             status TEXT NOT NULL,
+             seed INTEGER NOT NULL,
+             host_deck TEXT NOT NULL,
+             guest_deck TEXT,
+             winner_seat INTEGER,
+             forfeit INTEGER NOT NULL DEFAULT 0,
+             created_at INTEGER NOT NULL,
+             updated_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS games_status ON games(status);
+         CREATE TABLE IF NOT EXISTS game_moves (
+             game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+             idx INTEGER NOT NULL,
+             seat INTEGER NOT NULL,
+             data TEXT NOT NULL,
+             PRIMARY KEY (game_id, idx)
+         );",
     )
 }
 
@@ -192,22 +279,22 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+    pub(crate) fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self {
             status,
             message: message.into(),
         }
     }
 
-    fn bad_request(message: impl Into<String>) -> Self {
+    pub(crate) fn bad_request(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message)
     }
 
-    fn unauthorized() -> Self {
+    pub(crate) fn unauthorized() -> Self {
         Self::new(StatusCode::UNAUTHORIZED, "Please log in again.")
     }
 
-    fn internal(error: impl std::fmt::Display) -> Self {
+    pub(crate) fn internal(error: impl std::fmt::Display) -> Self {
         eprintln!("internal error: {error}");
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on the server.")
     }
@@ -231,13 +318,13 @@ impl IntoResponse for ApiError {
     }
 }
 
-type ApiResult<T> = Result<T, ApiError>;
+pub(crate) type ApiResult<T> = Result<T, ApiError>;
 
 // ---------------------------------------------------------------------------
 // Passwords and sessions
 // ---------------------------------------------------------------------------
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs() as i64)
@@ -301,7 +388,7 @@ fn session_user(conn: &Connection, token: &str) -> rusqlite::Result<Option<UserI
     .optional()
 }
 
-fn profile(conn: &Connection, user: UserId) -> rusqlite::Result<UserProfile> {
+pub(crate) fn profile(conn: &Connection, user: UserId) -> rusqlite::Result<UserProfile> {
     conn.query_row(
         "SELECT u.id, u.username,
                 (SELECT COUNT(*) FROM matches WHERE winner_id = u.id),
@@ -359,6 +446,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/decks", get(list_decks).post(create_deck))
         .route("/api/decks/{id}", delete(delete_deck))
         .route("/api/matches", post(report_match))
+        .route("/api/games", post(games::create))
+        .route("/api/games/open", get(games::list_open))
+        .route("/api/games/mine", get(games::mine))
+        .route("/api/games/{id}", get(games::update).delete(games::cancel))
+        .route("/api/games/{id}/join", post(games::join))
+        .route("/api/games/{id}/moves", post(games::post_move))
+        .route("/api/games/{id}/forfeit", post(games::forfeit))
         .with_state(state)
 }
 
@@ -462,7 +556,7 @@ async fn create_deck(
 ) -> ApiResult<(StatusCode, Json<SavedDeck>)> {
     deck.name = deck.name.trim().to_string();
     validate_deck_shape(&deck).map_err(ApiError::bad_request)?;
-    state.catalog.check(&deck).map_err(ApiError::bad_request)?;
+    state.rules.check_deck(&deck).map_err(ApiError::bad_request)?;
     let conn = state.db();
     let count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM decks WHERE user_id = ?1",

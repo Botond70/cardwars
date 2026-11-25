@@ -5,9 +5,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub use gemknight_api::DeckList;
-use rand::Rng;
+use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
-use serde::Deserialize;
+use rand::{Rng, SeedableRng};
+use serde::{Deserialize, Serialize};
 
 use crate::hero_abilities::{
     self, Catalog, Condition, Duration, Effect, Event, HeroAbility, Stat, Target, Trigger,
@@ -29,7 +30,7 @@ pub const HERO_DRAW_COST: u16 = 3;
 /// deploys the commander.
 pub const COMMANDER_GRACE_TURNS: u32 = 2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Attacker,
@@ -446,6 +447,10 @@ pub struct GameConfig {
     pub starting_hero_hand: usize,
     /// Who takes the first turn; `None` rolls dice for it.
     pub first_player: Option<PlayerId>,
+    /// Seeds every shuffle and dice roll. Two games built from the same
+    /// decks and seed, fed the same moves, stay identical — that is how
+    /// online play keeps both players' tables in step. `None` is random.
+    pub seed: Option<u64>,
 }
 
 impl Default for GameConfig {
@@ -455,6 +460,7 @@ impl Default for GameConfig {
             starting_hand_size: 4,
             starting_hero_hand: 3,
             first_player: None,
+            seed: None,
         }
     }
 }
@@ -469,7 +475,8 @@ pub enum Phase {
 }
 
 /// Which deck the end-of-turn draw comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DrawSource {
     Mixed,
     /// Costs [`HERO_DRAW_COST`] supply.
@@ -782,19 +789,18 @@ struct Player {
 }
 
 impl Player {
-    fn new(setup: PlayerSetup, config: GameConfig) -> Result<Self, GameError> {
+    fn new(setup: PlayerSetup, config: GameConfig, rng: &mut StdRng) -> Result<Self, GameError> {
         validate_setup(&setup)?;
-        let mut rng = rand::rng();
         let PlayerSetup {
             heroes,
             special_heroes,
             mut mixed_deck,
             commander,
         } = setup;
-        mixed_deck.shuffle(&mut rng);
+        mixed_deck.shuffle(rng);
         let (commanders, mut hero_deck): (Vec<_>, Vec<_>) =
             heroes.into_iter().partition(|hero| hero.id == commander);
-        hero_deck.shuffle(&mut rng);
+        hero_deck.shuffle(rng);
         let mut player = Self {
             hero_deck,
             hero_hand: Vec::new(),
@@ -1003,6 +1009,8 @@ pub struct Game {
     /// Nobody may attack during this turn number.
     attacks_locked_turn: Option<u32>,
     opening_roll: [u8; 2],
+    /// Every random choice comes from here, so a seed replays exactly.
+    rng: StdRng,
 }
 
 impl Game {
@@ -1113,13 +1121,17 @@ impl Game {
 
     pub fn new(setups: [PlayerSetup; 2], config: GameConfig) -> Result<Self, GameError> {
         let [first_setup, second_setup] = setups;
+        let mut rng = match config.seed {
+            Some(seed) => StdRng::seed_from_u64(seed),
+            None => StdRng::from_rng(&mut rand::rng()),
+        };
         let players = [
-            Player::new(first_setup, config)?,
-            Player::new(second_setup, config)?,
+            Player::new(first_setup, config, &mut rng)?,
+            Player::new(second_setup, config, &mut rng)?,
         ];
         let (opening_roll, first) = match config.first_player {
             Some(player) => ([0, 0], player.min(1)),
-            None => roll_for_first_player(),
+            None => roll_for_first_player(&mut rng),
         };
         let mut events = Vec::new();
         if config.first_player.is_none() {
@@ -1143,6 +1155,7 @@ impl Game {
             pending_attack: None,
             attacks_locked_turn: None,
             opening_roll,
+            rng,
         };
         game.prepare_active_player();
         Ok(game)
@@ -2529,7 +2542,7 @@ impl Game {
             let old_card = self.players[player].discard.remove(index);
             self.players[player].mixed_deck.push_back(old_card);
             let mut deck: Vec<_> = self.players[player].mixed_deck.drain(..).collect();
-            deck.shuffle(&mut rand::rng());
+            deck.shuffle(&mut self.rng);
             self.players[player].mixed_deck = deck.into();
         }
         self.players[player].discard.push(card);
@@ -3109,8 +3122,7 @@ impl Game {
 }
 
 /// Each player rolls a die until the rolls differ; the higher roll starts.
-fn roll_for_first_player() -> ([u8; 2], PlayerId) {
-    let mut rng = rand::rng();
+fn roll_for_first_player(rng: &mut StdRng) -> ([u8; 2], PlayerId) {
     loop {
         let rolls = [rng.random_range(1..=6u8), rng.random_range(1..=6u8)];
         if rolls[0] != rolls[1] {
@@ -3119,8 +3131,53 @@ fn roll_for_first_player() -> ([u8; 2], PlayerId) {
     }
 }
 
+/// One entry in a match's move log: everything that changes a game. A game
+/// rebuilt from the same decks and seed and fed the same moves ends up in
+/// the same state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Move {
+    /// Move to the next phase (only the acting player may).
+    Advance,
+    Act { action: Action },
+}
+
+impl Game {
+    /// Applies a logged move for `seat`, refusing moves from the wrong
+    /// player. On error the game is unchanged.
+    pub fn apply_move(&mut self, seat: PlayerId, mv: Move) -> Result<(), GameError> {
+        let mut next = self.clone();
+        match mv {
+            Move::Advance => {
+                if seat != next.acting_player() {
+                    return Err(GameError::WrongPlayer);
+                }
+                next.advance_phase()?;
+            }
+            Move::Act { action } => next.perform(seat, action)?,
+        }
+        *self = next;
+        Ok(())
+    }
+}
+
+/// A fingerprint of the rules data. Online players must have identical card
+/// files, or their tables drift apart; comparing this catches it up front.
+/// (FNV-1a, so it is the same on every machine and build.)
+pub fn data_fingerprint(files: &[&str]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for file in files {
+        for byte in file.bytes().chain([0xff]) {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash
+}
+
 /// A single player decision, as issued by a UI or AI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
     /// Summon from the hero hand; `slot` picks the frontline position.
     Summon {

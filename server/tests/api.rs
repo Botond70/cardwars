@@ -5,18 +5,19 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use gemknight_api::{AuthResponse, DeckList, ErrorBody, MatchRecorded, MatchReport, SavedDeck, UserProfile};
-use gemknight_server::{AppState, Catalog, open_memory_db, router};
+use gemknight_server::{AppState, Rules, open_memory_db, router};
 use http_body_util::BodyExt;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tower::ServiceExt;
 
 fn app() -> Router {
-    let cards = include_str!("../../data/cards.yaml");
-    router(AppState::new(
-        open_memory_db().unwrap(),
-        Catalog::from_yaml(cards).unwrap(),
-    ))
+    let rules = Rules::from_yaml(
+        include_str!("../../data/cards.yaml"),
+        include_str!("../../data/abilities.yaml"),
+    )
+    .unwrap();
+    router(AppState::new(open_memory_db().unwrap(), rules))
 }
 
 async fn call(

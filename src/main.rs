@@ -8,15 +8,15 @@ use gemknight::game::{
     HERO_DRAW_COST, HeroDefinition, HeroFlags, HeroId, HeroStatus, HeroTrait, ItemEffect,
     MixedCard, MixedCardKind, Phase, PlayerId, Role, TauntDirection, ZONE_CAPACITY,
 };
-use gemknight::game::decks_from_yaml;
+use gemknight::game::{Move, data_fingerprint, decks_from_yaml};
 use gemknight::hero_abilities::Trigger;
 use gemknight::portraits::portrait_uri;
-use gemknight_api::MatchReport;
+use gemknight_api::{MatchInfo, MatchReport, MatchStatus};
 
 mod lobby;
 mod online;
 
-use lobby::{Lobby, MatchSetup, Seat};
+use lobby::{Lobby, LobbyMode, MatchSetup, OnlineMatch, Seat};
 use online::Client;
 
 const CSS: &str = include_str!("style.css");
@@ -291,6 +291,13 @@ struct Table {
     /// The finished game's result was sent (or skipped).
     reported: Signal<bool>,
     report_status: Signal<Option<String>>,
+    /// Online: this computer's seat in the match, if it is one.
+    online: Signal<Option<OnlineMatch>>,
+    client: Signal<Client>,
+    /// How many entries of the match's move log this table has applied.
+    applied: Signal<usize>,
+    /// A move is on its way to the server; further input waits for it.
+    sending: Signal<bool>,
 }
 
 /// Which overlay drawer is open over the fields.
@@ -304,6 +311,10 @@ impl Table {
     /// Performs an action for whoever has to act (the defender while an
     /// attack waits for a response).
     fn act(mut self, action: Action) {
+        if self.online.peek().is_some() {
+            self.submit(Move::Act { action });
+            return;
+        }
         let (player, turn_before) = {
             let game = self.game.peek();
             (game.acting_player(), game.turn())
@@ -321,10 +332,51 @@ impl Table {
 
     fn advance(mut self) {
         self.held.set(None);
+        if self.online.peek().is_some() {
+            self.submit(Move::Advance);
+            return;
+        }
         let turn_before = self.game.peek().turn();
         let result = self.game.write().advance_phase();
         self.message.set(result.err().map(|err| error_text(&err)));
         self.close_dock_on_new_turn(turn_before);
+    }
+
+    /// Online: checks the move on a copy of the table, sends it to the
+    /// server, and applies it here once the server has logged it.
+    fn submit(self, mv: Move) {
+        let Some(online) = self.online.peek().clone() else {
+            return;
+        };
+        let mut table = self;
+        if *table.sending.peek() {
+            return;
+        }
+        let mut probe = table.game.peek().clone();
+        if let Err(err) = probe.apply_move(online.seat, mv) {
+            table.message.set(Some(error_text(&err)));
+            return;
+        }
+        let index = *table.applied.peek();
+        let client = table.client.peek().clone();
+        table.sending.set(true);
+        spawn(async move {
+            let result = client.post_move(&online.token, online.id, index, mv).await;
+            table.sending.set(false);
+            match result {
+                Ok(_) => {
+                    // The poller may have picked the move up already.
+                    if *table.applied.peek() == index
+                        && table.game.write().apply_move(online.seat, mv).is_ok()
+                    {
+                        *table.applied.write() += 1;
+                    }
+                    table.held.set(None);
+                    table.message.set(None);
+                }
+                Err(problem) => table.message.set(Some(problem)),
+            }
+        });
     }
 
     /// Hot-seat: don't flash the next player's hand at the previous one.
@@ -459,14 +511,17 @@ impl Table {
 // App
 // ---------------------------------------------------------------------------
 
-/// Root: the lobby until both seats are ready, then the table.
+/// Root: the lobby until a match is ready, then the table.
 #[component]
 fn App() -> Element {
     use_context_provider(Client::from_env);
     let presets = use_hook(|| {
         decks_from_yaml(&read_data("decks.yaml")).expect("bundled decks.yaml should be valid")
     });
+    let data_version = use_hook(local_data_version);
     let seats = use_signal(|| [Seat::default(), Seat::default()]);
+    let online_seats = use_signal(|| [Seat::default(), Seat::default()]);
+    let mode = use_signal(LobbyMode::default);
     let mut current = use_signal(|| None::<MatchSetup>);
     // Bumped per match so every game starts with fresh table state.
     let mut match_number = use_signal(|| 0u32);
@@ -494,6 +549,9 @@ fn App() -> Element {
                 TopBar { div { class: "topbar-spacer" } }
                 Lobby {
                     seats,
+                    online_seats,
+                    mode,
+                    data_version,
                     presets,
                     notice: notice(),
                     check: move |setup: MatchSetup| new_game(&setup).err(),
@@ -581,7 +639,11 @@ impl PlayerNames {
 enum Confirm {
     Restart,
     Leave,
+    Forfeit,
 }
+
+/// How often an online table asks the server for the opponent's moves.
+const MATCH_POLL: Duration = Duration::from_millis(500);
 
 #[component]
 fn GameScreen(
@@ -594,6 +656,9 @@ fn GameScreen(
     let game = use_signal(|| new_game(&setup).expect("the lobby checked this setup"));
     let names = use_context_provider(|| PlayerNames(setup.names.clone()));
     let client = use_context::<Client>();
+    let online = setup.online.clone();
+    // The seat this computer plays online; `None` in hot-seat.
+    let viewer = online.as_ref().map(|online| online.seat);
     let mut zoom = use_signal(|| 100);
     // Restarting or leaving asks once before throwing the game away.
     let mut confirm = use_signal(|| None::<Confirm>);
@@ -605,6 +670,13 @@ fn GameScreen(
     let open_abilities = use_signal(|| None::<(PlayerId, HeroId)>);
     let reported = use_signal(|| false);
     let mut report_status = use_signal(|| None::<String>);
+    let online_signal = use_signal(|| online.clone());
+    let client_signal = use_signal(|| client.clone());
+    let applied = use_signal(|| 0usize);
+    let sending = use_signal(|| false);
+    // Online: the server's view of the match (for forfeits) and sync trouble.
+    let mut match_info = use_signal(|| None::<MatchInfo>);
+    let mut sync_problem = use_signal(|| None::<String>);
     let table = use_context_provider(|| Table {
         game,
         setup: setup_signal,
@@ -616,16 +688,64 @@ fn GameScreen(
         open_abilities,
         reported,
         report_status,
+        online: online_signal,
+        client: client_signal,
+        applied,
+        sending,
     });
 
-    // Skip phases where the active player has nothing to do. The effect re-runs
-    // whenever the game changes; the delayed task only advances if the game is
-    // still in the same turn/phase it was scheduled for (so a manual click in
-    // the meantime doesn't cause a double advance).
+    // Online: follow the match's move log. Moves this computer sent are
+    // applied when the server accepts them; everything else arrives here.
+    use_future(move || async move {
+        let Some(online) = table.online.peek().clone() else {
+            return;
+        };
+        let client = table.client.peek().clone();
+        loop {
+            let since = *table.applied.peek();
+            match client.match_update(&online.token, online.id, since).await {
+                Ok(update) => {
+                    sync_problem.set(None);
+                    // Skip whatever our own accepted moves already covered.
+                    let skip = table.applied.peek().saturating_sub(since);
+                    let mut game = table.game;
+                    let mut applied = table.applied;
+                    for entry in update.moves.into_iter().skip(skip) {
+                        let result = game.write().apply_move(entry.seat, entry.mv);
+                        if let Err(error) = result {
+                            // Out of step: deal again and replay the whole log.
+                            sync_problem.set(Some(format!("Resyncing the table ({error:?})…")));
+                            if let Ok(fresh) = new_game(&table.setup.peek()) {
+                                game.set(fresh);
+                                applied.set(0);
+                            }
+                            break;
+                        }
+                        *applied.write() += 1;
+                    }
+                    let finished = update.info.status == MatchStatus::Finished;
+                    match_info.set(Some(update.info));
+                    if finished && *applied.peek() >= update.total {
+                        return;
+                    }
+                }
+                Err(problem) => sync_problem.set(Some(problem)),
+            }
+            tokio::time::sleep(MATCH_POLL).await;
+        }
+    });
+
+    // Skip phases where the acting player has nothing to do. The effect
+    // re-runs whenever the game changes; the delayed task only advances if
+    // the game is still in the same turn/phase it was scheduled for (so a
+    // manual click in the meantime doesn't cause a double advance). Online,
+    // only the computer whose turn it is advances.
     use_effect(move || {
         let snapshot = game.read();
         let scheduled_for = (snapshot.turn(), snapshot.phase());
-        let idle = snapshot.phase() != Phase::GameOver && !snapshot.has_available_action();
+        let ours = viewer.is_none_or(|seat| seat == snapshot.acting_player());
+        let idle =
+            ours && snapshot.phase() != Phase::GameOver && !snapshot.has_available_action();
         drop(snapshot);
         if idle {
             spawn(async move {
@@ -635,14 +755,16 @@ fn GameScreen(
                     (current.turn(), current.phase()) == scheduled_for
                         && !current.has_available_action()
                 };
-                if unchanged {
+                if unchanged && !*table.sending.peek() {
                     table.advance();
                 }
             });
         }
     });
 
-    // Once a game ends, record it for both players (logged-in seats only).
+    // Hot-seat: once a game ends, record it for both players (logged-in
+    // seats only). Online matches are recorded by the server itself.
+    let report_client = client.clone();
     use_effect(move || {
         let (winner, turns) = {
             let snapshot = game.read();
@@ -652,7 +774,7 @@ fn GameScreen(
             return;
         };
         let mut reported = table.reported;
-        if *reported.peek() {
+        if *reported.peek() || table.online.peek().is_some() {
             return;
         }
         reported.set(true);
@@ -667,7 +789,7 @@ fn GameScreen(
             decks: [setup.decks[0].name.clone(), setup.decks[1].name.clone()],
             turns,
         };
-        let client = client.clone();
+        let client = report_client.clone();
         report_status.set(Some("Saving result…".into()));
         spawn(async move {
             match client.report_match(&report).await {
@@ -693,11 +815,21 @@ fn GameScreen(
 
     let snapshot = game.read();
     let active_player = snapshot.active_player();
-    let opponent = 1 - active_player;
+    let acting_player = snapshot.acting_player();
+    // Hot-seat shows the active player at the bottom; online, always you.
+    let bottom = viewer.unwrap_or(active_player);
+    let top = 1 - bottom;
+    let my_move = viewer.is_none_or(|seat| seat == acting_player) && !sending();
     let phase = snapshot.phase();
     let phase_label = phase_label(phase);
     let turn = snapshot.turn();
-    let game_over = phase == Phase::GameOver;
+    let info = match_info();
+    let forfeit_winner = info
+        .as_ref()
+        .filter(|info| info.forfeit)
+        .and_then(|info| info.winner);
+    let winner = snapshot.winner().or(forfeit_winner);
+    let game_over = winner.is_some();
     let idle = !game_over && !snapshot.has_available_action();
     let held_now = held();
     let targets = held_now
@@ -719,7 +851,7 @@ fn GameScreen(
         }
         _ => None,
     };
-    let ctx = ViewCtx::new(&snapshot);
+    let ctx = ViewCtx::new(&snapshot, viewer);
     let response = snapshot
         .pending_attack()
         .map(|attack| response_view(&snapshot, attack));
@@ -728,7 +860,11 @@ fn GameScreen(
     let can_draw_hero = phase == Phase::End && snapshot.can_draw_hero(active_player);
     let dice = snapshot.opening_roll();
     let dice_note = (turn <= 2 && dice != [0, 0]).then(|| {
-        let first = if turn == 1 { active_player } else { opponent };
+        let first = if turn == 1 {
+            active_player
+        } else {
+            1 - active_player
+        };
         format!(
             "🎲 {} ROLLED {} · {} ROLLED {} — {} STARTS",
             names.of(0),
@@ -738,21 +874,45 @@ fn GameScreen(
             names.of(first)
         )
     });
-    let active_view = player_view(&snapshot, active_player, &ctx);
-    let opponent_view = player_view(&snapshot, opponent, &ctx);
-    let winner = snapshot.winner();
+    let bottom_view = player_view(&snapshot, bottom, &ctx);
+    let top_view = player_view(&snapshot, top, &ctx);
     let inspected = inspect().and_then(|(owner, hero)| hero_view(&snapshot, owner, hero, &ctx));
     drop(snapshot);
 
     let zoom_value = zoom();
-    let hand = active_view.hand.clone();
-    let hero_hand = active_view.hero_hand.clone();
-    let specials = active_view.specials.clone();
+    let hand = bottom_view.hand.clone();
+    let hero_hand = bottom_view.hero_hand.clone();
+    let specials = bottom_view.specials.clone();
     let acting_label = match &response {
         Some(response) => format!("{} RESPONDS", names.of(response.defender)),
         None => names.of(active_player).to_string(),
     };
-    let leave_summary = report_status();
+    let waiting_note = (!game_over && !my_move && viewer.is_some()).then(|| {
+        if sending() {
+            "SENDING…".to_string()
+        } else {
+            format!("WAITING FOR {}…", names.of(acting_player))
+        }
+    });
+    let outcome_note = match (winner, forfeit_winner) {
+        (Some(winner), Some(_)) => Some(format!("{} forfeited · {} wins", names.of(1 - winner), names.of(winner))),
+        (Some(winner), None) => Some(format!("{} wins", names.of(winner))),
+        _ => None,
+    };
+    let leave_summary = if online.is_some() {
+        outcome_note.clone()
+    } else {
+        report_status()
+    };
+    let bottom_name = match viewer {
+        Some(_) => format!("{} · YOU", names.of(bottom)),
+        None => format!("{} · YOUR TURN", names.of(bottom)),
+    };
+    let top_name = match viewer {
+        Some(_) if active_player == top => format!("{} · THEIR TURN", names.of(top)),
+        _ => format!("{} · OPPONENT", names.of(top)),
+    };
+    let online_match = online.clone();
 
     rsx! {
         main {
@@ -778,10 +938,15 @@ fn GameScreen(
                     span { "TURN {turn}" }
                     strong { "{phase_label}" }
                     span { "{acting_label}" }
-                    if phase == Phase::End {
+                    if game_over {
+                        // No phase buttons once it's over.
+                    } else if !my_move {
+                        if let Some(note) = waiting_note.clone() {
+                            span { class: "waiting-note", "{note}" }
+                        }
+                    } else if phase == Phase::End {
                         button {
                             class: "advance-button",
-                            disabled: game_over,
                             onclick: move |_| table.act(Action::EndTurn { draw: DrawSource::Mixed }),
                             "END TURN · DRAW CARD ›"
                         }
@@ -793,7 +958,7 @@ fn GameScreen(
                                 "END TURN · DRAW HERO ({HERO_DRAW_COST} SUP) ›"
                             }
                         }
-                    } else if !game_over {
+                    } else {
                         button {
                             class: "advance-button",
                             disabled: response.is_some() || upkeep_blocked,
@@ -801,13 +966,16 @@ fn GameScreen(
                             if upkeep.is_some() { "PAY UPKEEP ›" } else { "NEXT PHASE ›" }
                         }
                     }
-                    if let Some(winner) = winner {
-                        span { class: "winner-note", "{names.of(winner)} WINS" }
+                    if let Some(outcome) = outcome_note.clone() {
+                        span { class: "winner-note", "{outcome.to_uppercase()}" }
                         if let Some(status) = report_status() {
                             span { class: "report-note", "{status}" }
                         }
-                    } else if idle {
+                    } else if idle && my_move {
                         span { class: "auto-advance-note", "NO ACTIONS · SKIPPING" }
+                    }
+                    if let Some(problem) = sync_problem() {
+                        span { class: "rail-error", "{problem}" }
                     }
                 }
                 div {
@@ -817,18 +985,40 @@ fn GameScreen(
                     match confirm() {
                         Some(question) => rsx! {
                             span { class: "restart-question",
-                                if question == Confirm::Restart { "DISCARD THIS GAME?" } else { "LEAVE THIS GAME?" }
+                                match question {
+                                    Confirm::Restart => "DISCARD THIS GAME?",
+                                    Confirm::Leave => "LEAVE THIS GAME?",
+                                    Confirm::Forfeit => "GIVE UP THIS MATCH?",
+                                }
                             }
                             button {
                                 class: "restart-button restart-confirm",
-                                onclick: move |_| {
-                                    confirm.set(None);
-                                    match question {
-                                        Confirm::Restart => table.restart(),
-                                        Confirm::Leave => on_leave.call(None),
+                                onclick: {
+                                    let online_match = online_match.clone();
+                                    let client = client.clone();
+                                    move |_| {
+                                        confirm.set(None);
+                                        match question {
+                                            Confirm::Restart => table.restart(),
+                                            Confirm::Leave => on_leave.call(None),
+                                            Confirm::Forfeit => {
+                                                let Some(online) = online_match.clone() else { return };
+                                                let client = client.clone();
+                                                spawn(async move {
+                                                    match client.forfeit_match(&online.token, online.id).await {
+                                                        Ok(info) => match_info.set(Some(info)),
+                                                        Err(problem) => table.message.clone().set(Some(problem)),
+                                                    }
+                                                });
+                                            }
+                                        }
                                     }
                                 },
-                                if question == Confirm::Restart { "NEW GAME" } else { "TO LOBBY" }
+                                match question {
+                                    Confirm::Restart => "NEW GAME",
+                                    Confirm::Leave => "TO LOBBY",
+                                    Confirm::Forfeit => "FORFEIT",
+                                }
                             }
                             button {
                                 class: "restart-button",
@@ -837,19 +1027,33 @@ fn GameScreen(
                             }
                         },
                         None => rsx! {
-                            button {
-                                class: "restart-button",
-                                title: "Start a new game with the same players and decks",
-                                onclick: move |_| {
-                                    if game_over { table.restart() } else { confirm.set(Some(Confirm::Restart)) }
-                                },
-                                if game_over { "↻ REMATCH" } else { "↻ RESTART" }
+                            if online_match.is_none() {
+                                button {
+                                    class: "restart-button",
+                                    title: "Start a new game with the same players and decks",
+                                    onclick: move |_| {
+                                        if game_over { table.restart() } else { confirm.set(Some(Confirm::Restart)) }
+                                    },
+                                    if game_over { "↻ REMATCH" } else { "↻ RESTART" }
+                                }
+                            } else if !game_over {
+                                button {
+                                    class: "restart-button",
+                                    title: "Give the match to your opponent",
+                                    onclick: move |_| confirm.set(Some(Confirm::Forfeit)),
+                                    "⚑ FORFEIT"
+                                }
                             }
                             button {
                                 class: "restart-button",
-                                title: "Back to the lobby to change players or decks",
+                                title: if online_match.is_some() && !game_over {
+                                    "Back to the lobby; the match stays open and you can resume it"
+                                } else {
+                                    "Back to the lobby to change players or decks"
+                                },
                                 onclick: move |_| {
-                                    if game_over {
+                                    // Online, leaving loses nothing: the match can be resumed.
+                                    if game_over || viewer.is_some() {
                                         on_leave.call(leave_summary.clone())
                                     } else {
                                         confirm.set(Some(Confirm::Leave))
@@ -902,9 +1106,9 @@ fn GameScreen(
                 aria_label: "Two-player game table",
                 style: "zoom: {zoom_value}%;",
                 FieldRow {
-                    key: "{opponent}",
-                    view: opponent_view,
-                    name: format!("{} · OPPONENT", names.of(opponent)),
+                    key: "{top}",
+                    view: top_view,
+                    name: top_name,
                     active: false,
                     held: held_now,
                     targets: targets.clone(),
@@ -916,30 +1120,38 @@ fn GameScreen(
                             if response.unblockable { " · UNBLOCKABLE" }
                             if response.taunted { " · TAUNTED" }
                         }
-                        span { class: "response-prompt", "{names.of(response.defender)}, RESPOND:" }
-                        for (action, label) in response.options.clone() {
-                            button {
-                                class: "chip-button response-button",
-                                onclick: move |_| table.act(action),
-                                "{label}"
+                        if my_move {
+                            span { class: "response-prompt", "{names.of(response.defender)}, RESPOND:" }
+                            for (action, label) in response.options.clone() {
+                                button {
+                                    class: "chip-button response-button",
+                                    onclick: move |_| table.act(action),
+                                    "{label}"
+                                }
                             }
-                        }
-                        button {
-                            class: "chip-button response-pass",
-                            onclick: move |_| table.act(Action::PassResponse),
-                            "LET IT HIT"
+                            button {
+                                class: "chip-button response-pass",
+                                onclick: move |_| table.act(Action::PassResponse),
+                                "LET IT HIT"
+                            }
+                        } else {
+                            span { class: "response-prompt", "WAITING FOR {names.of(response.defender)} TO RESPOND…" }
                         }
                     } else if let Some(upkeep) = upkeep.clone() {
-                        span { class: "upkeep-title",
-                            "SUPPLY SHORT · OWED {upkeep.owed} / HAVE {upkeep.supply} — PICK WHO GOES WITHOUT:"
-                        }
-                        for (hero, name, cost, withheld) in upkeep.heroes.clone() {
-                            button {
-                                class: if withheld { "chip-button upkeep-hero withheld" } else { "chip-button upkeep-hero" },
-                                title: if withheld { "Goes without supply this turn (shortage penalty)" } else { "Paid this turn" },
-                                onclick: move |_| table.act(Action::WithholdSupply { hero }),
-                                if withheld { "✕ {name} (WITHHELD)" } else { "{name} · {cost} SUP" }
+                        if my_move {
+                            span { class: "upkeep-title",
+                                "SUPPLY SHORT · OWED {upkeep.owed} / HAVE {upkeep.supply} — PICK WHO GOES WITHOUT:"
                             }
+                            for (hero, name, cost, withheld) in upkeep.heroes.clone() {
+                                button {
+                                    class: if withheld { "chip-button upkeep-hero withheld" } else { "chip-button upkeep-hero" },
+                                    title: if withheld { "Goes without supply this turn (shortage penalty)" } else { "Paid this turn" },
+                                    onclick: move |_| table.act(Action::WithholdSupply { hero }),
+                                    if withheld { "✕ {name} (WITHHELD)" } else { "{name} · {cost} SUP" }
+                                }
+                            }
+                        } else {
+                            span { class: "upkeep-title", "{names.of(active_player)} IS SHORT OF SUPPLY…" }
                         }
                     } else if let Some(hint) = hint.clone() {
                         span { class: "action-hint", "{hint}" }
@@ -966,10 +1178,10 @@ fn GameScreen(
                     }
                 }
                 FieldRow {
-                    key: "{active_player}",
-                    view: active_view,
-                    name: format!("{} · YOUR TURN", names.of(active_player)),
-                    active: true,
+                    key: "{bottom}",
+                    view: bottom_view,
+                    name: bottom_name,
+                    active: my_move && bottom == active_player,
                     held: held_now,
                     targets,
                 }
@@ -982,6 +1194,11 @@ fn GameScreen(
     }
 }
 
+/// This computer's rules data fingerprint; online opponents must match it.
+fn local_data_version() -> u64 {
+    data_fingerprint(&[&read_data("cards.yaml"), &read_data("abilities.yaml")])
+}
+
 fn read_data(file: &str) -> String {
     let path = format!("{}/data/{file}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("could not read {path}: {error}"))
@@ -989,7 +1206,11 @@ fn read_data(file: &str) -> String {
 
 /// Deals a game for the chosen decks, or says why the decks don't work.
 fn new_game(setup: &MatchSetup) -> Result<Game, String> {
-    let mut game = Game::from_decks(&read_data("cards.yaml"), setup.decks.clone(), GameConfig::default())
+    let config = GameConfig {
+        seed: setup.seed,
+        ..GameConfig::default()
+    };
+    let mut game = Game::from_decks(&read_data("cards.yaml"), setup.decks.clone(), config)
         .map_err(|error| format!("Those decks can't be played: {error}"))?;
     game.load_hero_abilities(format!("{}/data/abilities.yaml", env!("CARGO_MANIFEST_DIR")))
         .map_err(|error| format!("Hero abilities failed to load: {error}"))?;
@@ -1008,9 +1229,12 @@ struct ViewCtx {
 }
 
 impl ViewCtx {
-    fn new(game: &Game) -> Self {
+    /// `viewer`: the seat this computer plays online (`None` in hot-seat).
+    fn new(game: &Game, viewer: Option<PlayerId>) -> Self {
         let pending = game.pending_attack();
-        let taunters = if pending.is_some() {
+        let defending_here =
+            pending.is_some_and(|attack| viewer.is_none_or(|seat| seat == attack.defender));
+        let taunters = if defending_here {
             game.response_options()
                 .into_iter()
                 .filter_map(|action| match action {
