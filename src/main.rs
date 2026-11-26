@@ -2622,6 +2622,12 @@ fn CardInspector(card: CardView) -> Element {
             onclick: move |_| table.close_card_inspect(),
             div { class: "inspector inspector-card-only", onclick: move |event| event.stop_propagation(),
                 article { class: "{card_class}",
+                    button {
+                        class: "dock-close inspector-close",
+                        aria_label: "Close",
+                        onclick: move |_| table.close_card_inspect(),
+                        "×"
+                    }
                     div { class: "inspector-card-topline",
                         span { "C-{card.card.catalog_id}" }
                         span { "{cost}" }
@@ -2635,12 +2641,6 @@ fn CardInspector(card: CardView) -> Element {
                         p { class: "inspector-card-passive", "{card.card.text}" }
                     }
                     p { class: "inspector-card-passive", "{card.effect}" }
-                }
-                button {
-                    class: "dock-close inspector-close",
-                    aria_label: "Close",
-                    onclick: move |_| table.close_card_inspect(),
-                    "×"
                 }
             }
         }

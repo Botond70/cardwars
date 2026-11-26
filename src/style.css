@@ -417,8 +417,11 @@ button { font: inherit; }
 .inspector-passive { margin: 0 0 8px; color: #d6dccf; font-size: 14px; font-style: italic; line-height: 1.45; }
 .inspector-traits { margin: 0 0 22px; padding: 0; list-style: none; color: #a9d2a3; font-size: 13px; line-height: 1.6; }
 .inspector-trait-note { margin: 0 0 22px; color: #e0907f; font: 500 9px var(--mono); letter-spacing: .5px; }
-.inspector-card-only { justify-content: center; }
-.inspector-card-only .inspector-card { max-width: 320px; }
+/* A single card (no side panel) keeps the 5:7 shape instead of stretching
+   to the hero inspector's near-full-height box, so the vh-scaled text
+   inside stays sized the way it does on an actual card. */
+.inspector-card-only { justify-content: center; align-items: center; }
+.inspector-card-only .inspector-card { height: 58vh; max-width: 90vw; }
 .inspector-card-kind { display: block; margin-top: 4px; color: var(--muted); font: 500 9px var(--mono); letter-spacing: 1px; text-transform: uppercase; }
 
 /* --- Pile viewer: specials/decks/Purgatórium as a grid, not a fan --------- */
