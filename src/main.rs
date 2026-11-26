@@ -916,7 +916,11 @@ fn GameScreen(
     let targets = held_now
         .map(|h| valid_spots(&snapshot, active_player, h))
         .unwrap_or_default();
-    let hint = held_now.map(|h| held_hint(&snapshot, active_player, h));
+    // The hero search has its own full-screen picker (like a pile viewer),
+    // so it doesn't need the rail's hint/cancel treatment too.
+    let hint = held_now
+        .filter(|h| !matches!(h, Held::SearchHero { .. }))
+        .map(|h| held_hint(&snapshot, active_player, h));
     let placing = match held_now {
         Some(Held::Placing { hero, slot }) => {
             let allowed: &[Role] = if slot.is_some() {
@@ -1274,18 +1278,6 @@ fn GameScreen(
                                 }
                             }
                         }
-                        if let Some((card, heroes)) = searching.clone() {
-                            for hero in heroes {
-                                button {
-                                    key: "{hero.id}",
-                                    class: "chip-button search-hero",
-                                    onclick: move |_| {
-                                        table.act(Action::PlayItem { card, target: Some(hero.id) });
-                                    },
-                                    "{hero.name}"
-                                }
-                            }
-                        }
                         button { class: "chip-button", onclick: move |_| table.cancel(), "CANCEL (ESC)" }
                     }
                     if let Some(text) = message() {
@@ -1315,6 +1307,9 @@ fn GameScreen(
             }
             if let Some(card) = inspected_card {
                 CardInspector { card }
+            }
+            if let Some((card, heroes)) = searching.clone() {
+                SearchHeroPicker { owner: active_player, card, heroes }
             }
         }
     }
@@ -1986,6 +1981,52 @@ fn PileTile(owner: PlayerId, entry: PileEntry) -> Element {
                     rsx! {
                         span { class: "pile-tile-symbol", "{symbol}" }
                         strong { class: "pile-tile-name", "{card.name}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A search item's hero-deck reveal: the same dimmed, scrollable grid as a
+/// [`PileViewer`], but clicking a tile picks that hero instead of zooming.
+#[component]
+fn SearchHeroPicker(owner: PlayerId, card: CardId, heroes: Vec<HeroDefinition>) -> Element {
+    let table = use_context::<Table>();
+    rsx! {
+        div {
+            class: "pile-viewer-backdrop",
+            onclick: move |_| table.cancel(),
+            div { class: "pile-viewer", onclick: move |event| event.stop_propagation(),
+                div { class: "pile-viewer-head",
+                    h2 { "Search the hero deck" }
+                    button {
+                        class: "dock-close inspector-close",
+                        aria_label: "Close",
+                        onclick: move |_| table.cancel(),
+                        "×"
+                    }
+                }
+                if heroes.is_empty() {
+                    p { class: "pile-viewer-empty", "No hero in the deck can be taken right now." }
+                } else {
+                    div { class: "pile-grid",
+                        for hero in heroes {
+                            article {
+                                key: "{hero.id}",
+                                class: "pile-tile",
+                                onclick: move |_| {
+                                    table.act(Action::PlayItem { card, target: Some(hero.id) });
+                                },
+                                img {
+                                    class: "pile-tile-portrait",
+                                    src: "{portrait_uri(owner, hero.id)}",
+                                    alt: "",
+                                    draggable: "false",
+                                }
+                                strong { class: "pile-tile-name", "{hero.name}" }
+                            }
+                        }
                     }
                 }
             }
@@ -3087,6 +3128,9 @@ fn error_text(err: &GameError) -> String {
         }
         GameError::CommanderNotDeployable => {
             "The commander only deploys onto an empty field: when nothing else can be summoned, or from your third turn.".into()
+        }
+        GameError::CommanderMustBeDeployed => {
+            "Deploy your commander before moving on: nothing else can be summoned, or your grace turns are up.".into()
         }
         GameError::GameFinished => "The game is over.".into(),
         GameError::InvalidCardType => "That card can't be used that way.".into(),

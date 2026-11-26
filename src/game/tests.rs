@@ -71,20 +71,30 @@ fn start_game() -> Game {
     start_with(config())
 }
 
+/// Advances one phase, deploying the commander by hand first if the
+/// engine refuses to move on without it.
+fn advance(game: &mut Game) {
+    if let Err(GameError::CommanderMustBeDeployed) = game.advance_phase() {
+        let player = game.active_player();
+        game.deploy_commander(player, None).unwrap();
+        game.advance_phase().unwrap();
+    }
+}
+
 fn to_main(game: &mut Game) {
-    game.advance_phase().unwrap();
+    advance(game);
 }
 
 fn to_combat(game: &mut Game) {
-    game.advance_phase().unwrap();
-    game.advance_phase().unwrap();
+    advance(game);
+    advance(game);
 }
 
 fn end_turn(game: &mut Game) {
     while game.phase() != Phase::End {
-        game.advance_phase().unwrap();
+        advance(game);
     }
-    game.advance_phase().unwrap();
+    advance(game);
 }
 
 /// Removes a hero from wherever it waits (hand, deck or commander seat).
@@ -179,6 +189,11 @@ fn availability_queries_follow_phase_rules() {
     assert_eq!(game.playable_cards(0).len(), 3);
     assert!(game.playable_cards(1).is_empty());
 
+    // Nothing can be summoned, so the commander must be deployed by hand
+    // before the turn can move on.
+    assert_eq!(game.advance_phase(), Err(GameError::CommanderMustBeDeployed));
+    game.deploy_commander(0, None).unwrap();
+
     // Combat with no heroes able to attack and only item cards: idle.
     game.advance_phase().unwrap();
     assert!(!game.has_available_action());
@@ -215,7 +230,7 @@ fn end_of_turn_hero_draw_costs_three_supply() {
         ..config()
     });
     while game.phase() != Phase::End {
-        game.advance_phase().unwrap();
+        advance(&mut game);
     }
     assert!(game.has_available_action(), "the draw choice waits for the player");
     let supply = game.supply(0).unwrap();
@@ -233,7 +248,7 @@ fn hero_draw_needs_supply() {
         ..config()
     });
     while game.phase() != Phase::End {
-        game.advance_phase().unwrap();
+        advance(&mut game);
     }
     game.players[0].supply = HERO_DRAW_COST - 1;
     assert!(!game.has_available_action(), "nothing to choose: skip with a mixed draw");
@@ -985,8 +1000,12 @@ fn commander_is_forced_onto_the_frontline_when_nothing_can_be_summoned() {
     });
     game.advance_phase().unwrap();
     assert_eq!(game.phase(), Phase::Main);
-    let role = game.hero_role(0, 0).expect("commander deployed");
-    assert!(role.is_frontline());
+    // Nothing is auto-placed; the player still gets to choose where.
+    assert!(!game.commander_deployed(0));
+    assert_eq!(game.advance_phase(), Err(GameError::CommanderMustBeDeployed));
+    game.deploy_commander(0, Some(2)).unwrap();
+    assert!(game.hero_role(0, 0).unwrap().is_frontline());
+    assert_eq!(game.hero_slot(0, 0), Some(2));
 }
 
 #[test]
@@ -998,11 +1017,12 @@ fn commander_must_deploy_after_two_turns_with_an_empty_field() {
         assert!(!game.commander_deployed(0));
         end_turn(&mut game);
     }
-    // Own turn 3: leaving the main phase with an empty field deploys it.
+    // Own turn 3: leaving the main phase with an empty field needs it.
     assert_eq!(game.turns_taken(0), Some(3));
     to_main(&mut game);
     assert!(game.must_deploy_commander(0), "may also be deployed by hand now");
-    game.advance_phase().unwrap();
+    assert_eq!(game.advance_phase(), Err(GameError::CommanderMustBeDeployed));
+    game.deploy_commander(0, None).unwrap();
     assert!(game.commander_deployed(0));
     assert!(game.hero_role(0, 0).unwrap().is_frontline());
 }
@@ -1027,7 +1047,9 @@ fn commander_deploys_once_frontline_is_empty_even_with_a_full_support_zone() {
         ..config()
     });
     place(&mut game, 0, hero(999, Role::Support, 1, 1), Role::Support, 0);
-    game.advance_phase().unwrap();
+    to_main(&mut game);
+    assert!(game.must_deploy_commander(0), "the support zone doesn't matter");
+    game.deploy_commander(0, None).unwrap();
     assert!(game.commander_deployed(0));
 }
 
@@ -1053,7 +1075,8 @@ fn forced_commander_deploys_even_without_supply() {
     });
     game.players[0].commander.as_mut().unwrap().summon_cost = 5;
     game.players[0].supply = 2;
-    game.advance_phase().unwrap();
+    to_main(&mut game);
+    game.deploy_commander(0, None).unwrap();
     assert!(game.commander_deployed(0));
     assert_eq!(game.supply(0), Some(0));
 }
@@ -1600,7 +1623,12 @@ fn play_some_moves(game: &mut Game, turns: u32) -> Vec<(PlayerId, Move)> {
                 action: Action::DiscardCard { card: hand[0] },
             }
         });
-        let mv = pass.or(discard).or(summon).or(attack).unwrap_or(Move::Advance);
+        let deploy = (matches!(game.phase(), Phase::Main | Phase::Combat)
+            && game.must_deploy_commander(seat))
+        .then_some(Move::Act {
+            action: Action::DeployCommander { slot: None },
+        });
+        let mv = pass.or(discard).or(summon).or(attack).or(deploy).unwrap_or(Move::Advance);
         game.apply_move(seat, mv).unwrap();
         log.push((seat, mv));
     }

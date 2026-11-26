@@ -616,6 +616,9 @@ pub enum GameError {
     /// The hero already acted this turn, or used its turn to change role.
     HeroActed,
     CommanderNotDeployable,
+    /// The frontline's been empty too long (or nothing can be summoned);
+    /// the turn can't move on until the commander is deployed by hand.
+    CommanderMustBeDeployed,
     UnknownAbility(String),
     AbilityAlreadyUsed,
     /// Reactions fire on their own and can't be used directly.
@@ -1365,15 +1368,18 @@ impl Game {
                     return Ok(());
                 }
                 self.set_phase(Phase::Main);
-                self.auto_deploy_commander(false);
             }
             Phase::Main => {
+                if self.must_deploy_commander(self.active_player) {
+                    return Err(GameError::CommanderMustBeDeployed);
+                }
                 self.set_phase(Phase::Combat);
-                self.auto_deploy_commander(true);
             }
             Phase::Combat => {
+                if self.must_deploy_commander(self.active_player) {
+                    return Err(GameError::CommanderMustBeDeployed);
+                }
                 self.set_phase(Phase::End);
-                self.auto_deploy_commander(true);
             }
             Phase::End => self.end_turn(self.active_player, DrawSource::Mixed)?,
             Phase::GameOver => return Err(GameError::GameFinished),
@@ -1576,21 +1582,19 @@ impl Game {
     }
 
     pub fn deploy_commander(&mut self, player: PlayerId, slot: Option<usize>) -> Result<(), GameError> {
-        self.ensure_action(player, &[Phase::Main])?;
+        self.ensure_action(player, &[Phase::Main, Phase::Combat])?;
         if !self.must_deploy_commander(player) {
             return Err(GameError::CommanderNotDeployable);
         }
         let slot = self.players[player].pick_slot(slot)?;
-        self.place_commander(player, Some(slot));
+        self.place_commander(player, slot);
         Ok(())
     }
 
-    /// Puts the waiting commander on the frontline. Deployment is never
-    /// optional, so a lack of supply can't stop it: it takes what supply
-    /// there is, up to its cost. `slot` is the player's choice when they
-    /// deploy by hand; the forced, automatic deploy leaves it `None` and
-    /// takes the leftmost free one.
-    fn place_commander(&mut self, player: PlayerId, slot: Option<usize>) {
+    /// Puts the waiting commander on the frontline at `slot`, the
+    /// player's choice. Deployment is never optional, so a lack of supply
+    /// can't stop it: it takes what supply there is, up to its cost.
+    fn place_commander(&mut self, player: PlayerId, slot: usize) {
         let state = &mut self.players[player];
         let Some(definition) = state.commander.take() else {
             return;
@@ -1598,7 +1602,6 @@ impl Game {
         let cost = (definition.summon_cost as u16).min(state.supply);
         state.supply -= cost;
         let role = definition.first_frontline_role().unwrap_or(Role::Defender);
-        let slot = slot.or_else(|| state.free_slot()).unwrap_or(0);
         let id = definition.id;
         state
             .field
@@ -1617,21 +1620,6 @@ impl Game {
         state.commander.is_some()
             && state.frontline_count() == 0
             && (!state.can_summon_any() || state.turns_taken > COMMANDER_GRACE_TURNS)
-    }
-
-    /// `end_of_main`: the player had their chance to summon this turn.
-    fn auto_deploy_commander(&mut self, end_of_main: bool) {
-        let player = self.active_player;
-        let state = &self.players[player];
-        if self.phase == Phase::GameOver
-            || state.commander.is_none()
-            || state.frontline_count() != 0
-        {
-            return;
-        }
-        if !state.can_summon_any() || (end_of_main && state.turns_taken > COMMANDER_GRACE_TURNS) {
-            self.place_commander(player, None);
-        }
     }
 
     /// Specials listed in a `summon_with` trait enter alongside the hero.
@@ -3578,6 +3566,7 @@ impl Game {
             Phase::Combat => {
                 !self.playable_cards(player).is_empty()
                     || self.any_hero_ability_usable(player)
+                    || self.can_perform(player, Action::DeployCommander { slot: None })
                     || self
                         .field_ids(player)
                         .into_iter()
