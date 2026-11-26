@@ -1,7 +1,9 @@
 //! HTTP client for the Gemknight account server (`server/`).
 //!
-//! The server address comes from `GEMKNIGHT_SERVER`, by default
-//! `http://127.0.0.1:3000`.
+//! Desktop: the server address comes from `GEMKNIGHT_SERVER` at run time,
+//! by default `http://127.0.0.1:3000`.
+//! Web: `GEMKNIGHT_SERVER` at build time, otherwise the page's own origin
+//! (the web build expects `/api` on the host that serves it).
 
 use gemknight::game::{DeckList, Move};
 use gemknight_api::{
@@ -21,7 +23,13 @@ pub struct Client {
 
 impl Client {
     pub fn from_env() -> Self {
+        #[cfg(feature = "desktop")]
         let base = std::env::var("GEMKNIGHT_SERVER").unwrap_or_else(|_| DEFAULT_SERVER.into());
+        #[cfg(feature = "web")]
+        let base = option_env!("GEMKNIGHT_SERVER")
+            .map(String::from)
+            .or_else(|| web_sys::window()?.location().origin().ok())
+            .unwrap_or_else(|| DEFAULT_SERVER.into());
         Self {
             http: reqwest::Client::new(),
             base: base.trim_end_matches('/').to_string(),
@@ -138,7 +146,12 @@ impl Client {
     /// Sends the request and turns failures into a sentence for players.
     async fn send(&self, request: RequestBuilder) -> Result<Response, String> {
         let response = request.send().await.map_err(|error| {
-            if error.is_connect() || error.is_timeout() {
+            // Browsers report an unreachable server as a failed fetch.
+            #[cfg(feature = "web")]
+            let unreachable = error.is_request() || error.is_timeout();
+            #[cfg(feature = "desktop")]
+            let unreachable = error.is_connect() || error.is_timeout();
+            if unreachable {
                 format!("Can't reach the server at {}. Is it running?", self.base)
             } else {
                 format!("Request failed: {error}")

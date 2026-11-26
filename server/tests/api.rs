@@ -101,6 +101,19 @@ async fn registration_rules() {
 }
 
 #[tokio::test]
+async fn closed_registration_refuses_new_accounts() {
+    let rules = Rules::from_yaml(
+        include_str!("../../data/cards.yaml"),
+        include_str!("../../data/abilities.yaml"),
+    )
+    .unwrap();
+    let app = router(AppState::new(open_memory_db().unwrap(), rules).with_registration(false));
+    let (status, body) = call(&app, "POST", "/api/register", None, Some(credentials("Turul", "correct horse"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(parse::<ErrorBody>(&body).error.contains("Registration is closed"));
+}
+
+#[tokio::test]
 async fn wrong_password_and_unknown_user_look_the_same() {
     let app = app();
     register(&app, "Turul").await;

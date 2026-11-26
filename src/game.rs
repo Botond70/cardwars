@@ -29,6 +29,9 @@ pub const HERO_DRAW_COST: u16 = 3;
 /// turns. After that, ending the main phase with no hero on the field
 /// deploys the commander.
 pub const COMMANDER_GRACE_TURNS: u32 = 2;
+/// Most cards a mixed hand may hold. Going over it (by a draw, or an
+/// effect) forces a discard down to this many before anything else.
+pub const MAX_HAND_SIZE: usize = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -559,6 +562,11 @@ pub enum GameEvent {
         player: PlayerId,
         card: CardId,
     },
+    /// A card over the [`MAX_HAND_SIZE`] limit was discarded.
+    CardDiscarded {
+        player: PlayerId,
+        card: CardId,
+    },
     HeroDrawn {
         player: PlayerId,
         hero: HeroId,
@@ -623,6 +631,11 @@ pub enum GameError {
     /// The attack can't be dodged or blocked.
     Unblockable,
     NothingToDraw,
+    /// The hand holds more than [`MAX_HAND_SIZE`] cards; discard down to it
+    /// before doing anything else.
+    HandOverLimit,
+    /// Tried to discard for the hand limit when it wasn't over.
+    HandWithinLimit,
 }
 
 impl fmt::Display for GameError {
@@ -786,6 +799,9 @@ struct Player {
     upkeep_pending: bool,
     /// Heroes picked to go without supply this preparation.
     withheld: Vec<HeroId>,
+    /// The end-of-turn draw already happened and pushed the hand over
+    /// [`MAX_HAND_SIZE`]; the turn can't pass until it's discarded down.
+    hand_discard_pending: bool,
 }
 
 impl Player {
@@ -819,6 +835,7 @@ impl Player {
             turns_taken: 0,
             upkeep_pending: false,
             withheld: Vec::new(),
+            hand_discard_pending: false,
         };
         for _ in 0..config.starting_hero_hand {
             player.draw_hero();
@@ -1204,6 +1221,18 @@ impl Game {
     pub fn hero_deck_size(&self, player: PlayerId) -> Option<usize> {
         self.players.get(player).map(|p| p.hero_deck.len())
     }
+    /// Reveals the hero deck, for a search effect that lets the player pick
+    /// a specific hero out of it instead of drawing blind.
+    pub fn hero_deck(&self, player: PlayerId) -> Option<Vec<HeroDefinition>> {
+        self.players.get(player).map(|p| p.hero_deck.clone())
+    }
+    /// Reveals the mixed deck's remaining cards, for a player's own view of
+    /// what's left in it (not the hidden draw order).
+    pub fn mixed_deck(&self, player: PlayerId) -> Option<Vec<MixedCard>> {
+        self.players
+            .get(player)
+            .map(|p| p.mixed_deck.iter().cloned().collect())
+    }
     pub fn turns_taken(&self, player: PlayerId) -> Option<u32> {
         self.players.get(player).map(|p| p.turns_taken)
     }
@@ -1352,29 +1381,66 @@ impl Game {
         Ok(())
     }
 
-    /// Ends the turn with the end-phase draw from the chosen deck.
+    /// Ends the turn with the end-phase draw from the chosen deck. If that
+    /// draw pushes the hand over [`MAX_HAND_SIZE`], the turn doesn't pass
+    /// yet: discard down to it first, then end the turn again.
     pub fn end_turn(&mut self, player: PlayerId, draw: DrawSource) -> Result<(), GameError> {
         self.ensure_action(player, &[Phase::End])?;
-        match draw {
-            DrawSource::Mixed => {
-                if let Some(card) = self.players[player].draw_one() {
-                    self.events.push(GameEvent::CardDrawn { player, card });
+        if !self.players[player].hand_discard_pending {
+            match draw {
+                DrawSource::Mixed => {
+                    if let Some(card) = self.players[player].draw_one() {
+                        self.events.push(GameEvent::CardDrawn { player, card });
+                    }
+                }
+                DrawSource::Hero => {
+                    let state = &mut self.players[player];
+                    if state.hero_deck.is_empty() {
+                        return Err(GameError::NothingToDraw);
+                    }
+                    if state.supply < HERO_DRAW_COST {
+                        return Err(GameError::InsufficientSupply);
+                    }
+                    state.supply -= HERO_DRAW_COST;
+                    let hero = state.draw_hero().expect("hero deck was checked");
+                    self.events.push(GameEvent::HeroDrawn { player, hero });
                 }
             }
-            DrawSource::Hero => {
-                let state = &mut self.players[player];
-                if state.hero_deck.is_empty() {
-                    return Err(GameError::NothingToDraw);
-                }
-                if state.supply < HERO_DRAW_COST {
-                    return Err(GameError::InsufficientSupply);
-                }
-                state.supply -= HERO_DRAW_COST;
-                let hero = state.draw_hero().expect("hero deck was checked");
-                self.events.push(GameEvent::HeroDrawn { player, hero });
+            if self.players[player].hand.len() > MAX_HAND_SIZE {
+                self.players[player].hand_discard_pending = true;
+                return Ok(());
             }
         }
+        self.players[player].hand_discard_pending = false;
         self.start_next_turn();
+        Ok(())
+    }
+
+    /// Discards a card over the [`MAX_HAND_SIZE`] limit; usable regardless
+    /// of phase, since it can also be forced mid-turn by a card that draws.
+    pub fn discard_excess_card(&mut self, player: PlayerId, card_id: CardId) -> Result<(), GameError> {
+        self.ensure_running()?;
+        if player != self.active_player {
+            return Err(GameError::WrongPlayer);
+        }
+        if self.pending_attack.is_some() {
+            return Err(GameError::AwaitingResponse);
+        }
+        let state = &mut self.players[player];
+        if state.hand.len() <= MAX_HAND_SIZE {
+            return Err(GameError::HandWithinLimit);
+        }
+        let index = state
+            .hand
+            .iter()
+            .position(|card| card.id == card_id)
+            .ok_or(GameError::UnknownCard(card_id))?;
+        let card = state.hand.remove(index);
+        state.discard.push(card);
+        self.events.push(GameEvent::CardDiscarded {
+            player,
+            card: card_id,
+        });
         Ok(())
     }
 
@@ -1509,19 +1575,22 @@ impl Game {
         Ok(())
     }
 
-    pub fn deploy_commander(&mut self, player: PlayerId) -> Result<(), GameError> {
+    pub fn deploy_commander(&mut self, player: PlayerId, slot: Option<usize>) -> Result<(), GameError> {
         self.ensure_action(player, &[Phase::Main])?;
         if !self.must_deploy_commander(player) {
             return Err(GameError::CommanderNotDeployable);
         }
-        self.place_commander(player);
+        let slot = self.players[player].pick_slot(slot)?;
+        self.place_commander(player, Some(slot));
         Ok(())
     }
 
     /// Puts the waiting commander on the frontline. Deployment is never
     /// optional, so a lack of supply can't stop it: it takes what supply
-    /// there is, up to its cost.
-    fn place_commander(&mut self, player: PlayerId) {
+    /// there is, up to its cost. `slot` is the player's choice when they
+    /// deploy by hand; the forced, automatic deploy leaves it `None` and
+    /// takes the leftmost free one.
+    fn place_commander(&mut self, player: PlayerId, slot: Option<usize>) {
         let state = &mut self.players[player];
         let Some(definition) = state.commander.take() else {
             return;
@@ -1529,7 +1598,7 @@ impl Game {
         let cost = (definition.summon_cost as u16).min(state.supply);
         state.supply -= cost;
         let role = definition.first_frontline_role().unwrap_or(Role::Defender);
-        let slot = state.free_slot().unwrap_or(0);
+        let slot = slot.or_else(|| state.free_slot()).unwrap_or(0);
         let id = definition.id;
         state
             .field
@@ -1538,15 +1607,15 @@ impl Game {
         self.summon_companions(player, id);
     }
 
-    /// Whether the player's field is empty and the commander has to come
-    /// out: nothing else can be summoned (rulebook §12), or the player has
-    /// had their grace turns.
+    /// Whether the player's frontline is empty and the commander has to
+    /// come out: nothing else can be summoned (rulebook §12), or the player
+    /// has had their grace turns. The support zone is irrelevant here.
     pub fn must_deploy_commander(&self, player: PlayerId) -> bool {
         let Some(state) = self.players.get(player) else {
             return false;
         };
         state.commander.is_some()
-            && state.field.is_empty()
+            && state.frontline_count() == 0
             && (!state.can_summon_any() || state.turns_taken > COMMANDER_GRACE_TURNS)
     }
 
@@ -1554,11 +1623,14 @@ impl Game {
     fn auto_deploy_commander(&mut self, end_of_main: bool) {
         let player = self.active_player;
         let state = &self.players[player];
-        if self.phase == Phase::GameOver || state.commander.is_none() || !state.field.is_empty() {
+        if self.phase == Phase::GameOver
+            || state.commander.is_none()
+            || state.frontline_count() != 0
+        {
             return;
         }
         if !state.can_summon_any() || (end_of_main && state.turns_taken > COMMANDER_GRACE_TURNS) {
-            self.place_commander(player);
+            self.place_commander(player, None);
         }
     }
 
@@ -2370,8 +2442,9 @@ impl Game {
                 }
             }
             ItemEffect::SearchHero { cost } => {
-                if state.hero_deck.is_empty() {
-                    return Err(GameError::NothingToDraw);
+                let hero = target_id.ok_or(GameError::InvalidTarget)?;
+                if !state.hero_deck.iter().any(|definition| definition.id == hero) {
+                    return Err(GameError::UnknownHero(hero));
                 }
                 if state.supply < *cost as u16 {
                     return Err(GameError::InsufficientSupply);
@@ -2467,8 +2540,16 @@ impl Game {
             ItemEffect::SearchHero { cost } => {
                 let state = &mut self.players[player];
                 state.supply -= cost as u16;
-                let hero = state.draw_hero().expect("hero deck was checked");
-                self.events.push(GameEvent::HeroDrawn { player, hero });
+                let hero = target_id.expect("target was checked");
+                let index = state
+                    .hero_deck
+                    .iter()
+                    .position(|definition| definition.id == hero)
+                    .expect("hero deck was checked");
+                let definition = state.hero_deck.remove(index);
+                let id = definition.id;
+                state.hero_hand.push(definition);
+                self.events.push(GameEvent::HeroDrawn { player, hero: id });
             }
             ItemEffect::Reinforce { cost, .. } => {
                 let state = &mut self.players[player];
@@ -2767,8 +2848,16 @@ impl Game {
             }
         }
         // Active support heroes produce; the commander produces once, off
-        // the field or on it while active (rulebook §9, §12).
+        // the field or in the support zone, but not while on the frontline
+        // (rulebook §9, §12).
         let commander_id = player.commander_id;
+        let commander_production = match &player.commander {
+            Some(off_field) => off_field.supply_production as u16,
+            None => player
+                .hero(commander_id)
+                .filter(|hero| hero.status == HeroStatus::Active && !hero.role.is_frontline())
+                .map_or(0, |hero| hero.definition.supply_production as u16),
+        };
         let production: u16 = player
             .field
             .iter()
@@ -2779,9 +2868,7 @@ impl Game {
             })
             .map(|hero| hero.definition.supply_production as u16)
             .sum::<u16>()
-            + player
-                .commander_abilities()
-                .map_or(0, |commander| commander.supply_production as u16);
+            + commander_production;
         player.supply = player.supply.saturating_add(production);
         player.withheld.clear();
         if player.upkeep_cost(&[]) <= player.supply {
@@ -2800,6 +2887,12 @@ impl Game {
     /// ability references against it.
     pub fn load_hero_abilities(&mut self, path: impl AsRef<Path>) -> Result<(), GameError> {
         let catalog = hero_abilities::load_catalog(path).map_err(GameError::InvalidSetup)?;
+        self.set_hero_abilities(catalog)
+    }
+
+    /// Like [`Game::load_hero_abilities`], from `abilities.yaml` text.
+    pub fn load_hero_abilities_str(&mut self, yaml: &str) -> Result<(), GameError> {
+        let catalog = hero_abilities::parse_catalog(yaml).map_err(GameError::InvalidSetup)?;
         self.set_hero_abilities(catalog)
     }
 
@@ -3112,6 +3205,9 @@ impl Game {
         if !phases.contains(&self.phase) {
             return Err(GameError::WrongPhase);
         }
+        if self.players[player].hand.len() > MAX_HAND_SIZE {
+            return Err(GameError::HandOverLimit);
+        }
         Ok(())
     }
 
@@ -3190,7 +3286,9 @@ pub enum Action {
         role: Role,
         slot: Option<usize>,
     },
-    DeployCommander,
+    /// Forced deployment of the waiting commander; `slot` picks the
+    /// frontline position.
+    DeployCommander { slot: Option<usize> },
     Attack {
         attacker: HeroId,
         target: HeroId,
@@ -3227,6 +3325,10 @@ pub enum Action {
     EndTurn {
         draw: DrawSource,
     },
+    /// Over the hand limit: discard one card down toward it.
+    DiscardCard {
+        card: CardId,
+    },
 }
 
 /// Uniform action dispatch plus availability queries. Availability checks
@@ -3239,7 +3341,7 @@ impl Game {
         match action {
             Action::Summon { hero, role, slot } => self.summon_hero(player, hero, role, slot),
             Action::ChangeRole { hero, role, slot } => self.change_role(player, hero, role, slot),
-            Action::DeployCommander => self.deploy_commander(player),
+            Action::DeployCommander { slot } => self.deploy_commander(player, slot),
             Action::Attack { attacker, target } => self.attack(player, attacker, target),
             Action::PlayAbility {
                 card,
@@ -3257,6 +3359,7 @@ impl Game {
             Action::PassResponse => self.pass_response(player),
             Action::WithholdSupply { hero } => self.withhold_supply(player, hero),
             Action::EndTurn { draw } => self.end_turn(player, draw),
+            Action::DiscardCard { card } => self.discard_excess_card(player, card),
         }
     }
 
@@ -3305,6 +3408,17 @@ impl Game {
                         source,
                         target,
                     })
+                })
+                .collect(),
+            MixedCardKind::Item {
+                effect: ItemEffect::SearchHero { .. },
+                ..
+            } => self.players[player]
+                .hero_deck
+                .iter()
+                .map(|definition| Action::PlayItem {
+                    card: card_id,
+                    target: Some(definition.id),
                 })
                 .collect(),
             MixedCardKind::Item { .. } => targets
@@ -3427,12 +3541,15 @@ impl Game {
         }
         let player = self.active_player;
         let state = &self.players[player];
+        if state.hand.len() > MAX_HAND_SIZE {
+            return true;
+        }
         match self.phase {
             Phase::Preparation => state.upkeep_pending,
             Phase::Main => {
                 !self.playable_cards(player).is_empty()
                     || self.any_hero_ability_usable(player)
-                    || self.can_perform(player, Action::DeployCommander)
+                    || self.can_perform(player, Action::DeployCommander { slot: None })
                     || state.hero_hand.iter().any(|hero| {
                         Self::ROLES.iter().any(|&role| {
                             self.can_perform(

@@ -578,7 +578,7 @@ fn OnlineLobby(
                         Err(problem) => error.set(Some(problem)),
                     }
                 }
-                tokio::time::sleep(LOBBY_POLL).await;
+                crate::sleep(LOBBY_POLL).await;
             }
         }
     });

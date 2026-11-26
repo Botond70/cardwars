@@ -1,6 +1,8 @@
 use std::time::Duration;
 
+#[cfg(feature = "desktop")]
 use dioxus::desktop::{Config, WindowBuilder, use_window};
+#[cfg(feature = "desktop")]
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use gemknight::game::{
@@ -37,6 +39,12 @@ if (!window.__gemknightDnd) {
 }
 "#;
 
+#[cfg(feature = "web")]
+fn main() {
+    dioxus::launch(App);
+}
+
+#[cfg(feature = "desktop")]
 fn main() {
     dioxus::LaunchBuilder::desktop()
         // The native file-drop handler swallows HTML drag events; we don't need it.
@@ -76,6 +84,12 @@ enum Held {
     Hero(HeroId),
     /// A hero ability that needs a target (index into the hero's abilities).
     HeroAbility { hero: HeroId, ability: usize },
+    /// The waiting commander, forced out and ready to pick a frontline slot.
+    Commander,
+    /// A field hero moving onto the frontline, ready to pick a slot.
+    RoleChange { hero: HeroId, role: Role },
+    /// A search item, waiting on a hero picked from the revealed deck.
+    SearchHero { card: CardId },
 }
 
 /// A place something can be dropped on.
@@ -101,6 +115,8 @@ enum Step {
     },
     /// A hand hero needs its role picked before it can be summoned.
     ChooseRole { hero: HeroId, slot: Option<usize> },
+    /// A search item needs a hero picked out of the hero deck.
+    ChooseHeroFromDeck { card: CardId },
 }
 
 fn resolve(game: &Game, player: PlayerId, held: Held, spot: Spot) -> Option<Step> {
@@ -118,6 +134,16 @@ fn resolve(game: &Game, player: PlayerId, held: Held, spot: Spot) -> Option<Step
             role: Role::Support,
             slot: None,
         }),
+        (Held::Commander, Spot::Field) => Step::Do(Action::DeployCommander { slot: None }),
+        (Held::Commander, Spot::FrontSlot(slot)) => {
+            Step::Do(Action::DeployCommander { slot: Some(slot) })
+        }
+        (Held::RoleChange { hero, role }, Spot::Field) => {
+            Step::Do(Action::ChangeRole { hero, role, slot: None })
+        }
+        (Held::RoleChange { hero, role }, Spot::FrontSlot(slot)) => {
+            Step::Do(Action::ChangeRole { hero, role, slot: Some(slot) })
+        }
         (Held::Hero(attacker), Spot::Enemy(target)) => {
             Step::Do(Action::Attack { attacker, target })
         }
@@ -157,6 +183,13 @@ fn resolve(game: &Game, player: PlayerId, held: Held, spot: Spot) -> Option<Step
                 (MixedCardKind::Equipment { .. }, Spot::Own(hero)) => {
                     Step::Do(Action::Equip { card, hero })
                 }
+                (
+                    MixedCardKind::Item {
+                        effect: ItemEffect::SearchHero { .. },
+                        ..
+                    },
+                    Spot::Field,
+                ) => Step::ChooseHeroFromDeck { card },
                 (MixedCardKind::Item { .. }, Spot::Own(hero)) => Step::Do(Action::PlayItem {
                     card,
                     target: Some(hero),
@@ -242,6 +275,19 @@ fn step_is_valid(game: &Game, player: PlayerId, step: &Step) -> bool {
                 )
             }),
         Step::ChooseRole { .. } => true,
+        Step::ChooseHeroFromDeck { card } => game
+            .hero_deck(player)
+            .unwrap_or_default()
+            .into_iter()
+            .any(|hero| {
+                game.can_perform(
+                    player,
+                    Action::PlayItem {
+                        card,
+                        target: Some(hero.id),
+                    },
+                )
+            }),
     }
 }
 
@@ -283,7 +329,9 @@ struct Table {
     held: Signal<Option<Held>>,
     message: Signal<Option<String>>,
     drop_handled: Signal<bool>,
-    dock: Signal<Option<DockTab>>,
+    /// Hot-seat: the hand stays face down after a turn change until the
+    /// next player asks to see it.
+    hand_hidden: Signal<bool>,
     /// The hero shown in the full-screen inspector: (owner, hero).
     inspect: Signal<Option<(PlayerId, HeroId)>>,
     /// The hero card whose ability buttons are revealed: (owner, hero).
@@ -298,13 +346,6 @@ struct Table {
     applied: Signal<usize>,
     /// A move is on its way to the server; further input waits for it.
     sending: Signal<bool>,
-}
-
-/// Which overlay drawer is open over the fields.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum DockTab {
-    Hand,
-    Heroes,
 }
 
 impl Table {
@@ -327,7 +368,7 @@ impl Table {
             }
             Err(err) => self.message.set(Some(error_text(&err))),
         }
-        self.close_dock_on_new_turn(turn_before);
+        self.hide_hand_on_new_turn(turn_before);
     }
 
     fn advance(mut self) {
@@ -339,7 +380,7 @@ impl Table {
         let turn_before = self.game.peek().turn();
         let result = self.game.write().advance_phase();
         self.message.set(result.err().map(|err| error_text(&err)));
-        self.close_dock_on_new_turn(turn_before);
+        self.hide_hand_on_new_turn(turn_before);
     }
 
     /// Online: checks the move on a copy of the table, sends it to the
@@ -380,19 +421,10 @@ impl Table {
     }
 
     /// Hot-seat: don't flash the next player's hand at the previous one.
-    fn close_dock_on_new_turn(mut self, turn_before: u32) {
-        if self.game.peek().turn() != turn_before {
-            self.dock.set(None);
+    fn hide_hand_on_new_turn(mut self, turn_before: u32) {
+        if self.online.peek().is_none() && self.game.peek().turn() != turn_before {
+            self.hand_hidden.set(true);
         }
-    }
-
-    fn toggle_dock(mut self, tab: DockTab) {
-        let next = if *self.dock.peek() == Some(tab) {
-            None
-        } else {
-            Some(tab)
-        };
-        self.dock.set(next);
     }
 
     fn toggle(mut self, held: Held) {
@@ -423,7 +455,7 @@ impl Table {
         self.report_status.set(None);
         self.held.set(None);
         self.message.set(None);
-        self.dock.set(None);
+        self.hand_hidden.set(false);
         self.inspect.set(None);
         self.open_abilities.set(None);
     }
@@ -450,7 +482,6 @@ impl Table {
     fn use_hero_ability(mut self, hero: HeroId, ability: usize, needs_target: bool) {
         if needs_target {
             self.inspect.set(None);
-            self.dock.set(None);
             self.held.set(Some(Held::HeroAbility { hero, ability }));
             self.message.set(None);
         } else {
@@ -482,6 +513,10 @@ impl Table {
             }
             Some(Step::ChooseRole { hero, slot }) => {
                 self.held.set(Some(Held::Placing { hero, slot }));
+                self.message.set(None);
+            }
+            Some(Step::ChooseHeroFromDeck { card }) => {
+                self.held.set(Some(Held::SearchHero { card }));
                 self.message.set(None);
             }
             None => self.message.set(Some("That can't go there.".into())),
@@ -568,6 +603,19 @@ fn App() -> Element {
 
 /// The custom title bar: drag to move the window, double-click to maximize.
 /// `children` go between the wordmark and the window buttons.
+#[cfg(feature = "web")]
+#[component]
+fn TopBar(children: Element) -> Element {
+    rsx! {
+        header {
+            class: "topbar",
+            span { class: "wordmark", "GEMKNIGHT" }
+            {children}
+        }
+    }
+}
+
+#[cfg(feature = "desktop")]
 #[component]
 fn TopBar(children: Element) -> Element {
     let window = use_window();
@@ -665,7 +713,7 @@ fn GameScreen(
     let held = use_signal(|| None::<Held>);
     let message = use_signal(|| None::<String>);
     let drop_handled = use_signal(|| false);
-    let dock = use_signal(|| None::<DockTab>);
+    let hand_hidden = use_signal(|| false);
     let inspect = use_signal(|| None::<(PlayerId, HeroId)>);
     let open_abilities = use_signal(|| None::<(PlayerId, HeroId)>);
     let reported = use_signal(|| false);
@@ -683,7 +731,7 @@ fn GameScreen(
         held,
         message,
         drop_handled,
-        dock,
+        hand_hidden,
         inspect,
         open_abilities,
         reported,
@@ -731,7 +779,7 @@ fn GameScreen(
                 }
                 Err(problem) => sync_problem.set(Some(problem)),
             }
-            tokio::time::sleep(MATCH_POLL).await;
+            sleep(MATCH_POLL).await;
         }
     });
 
@@ -749,7 +797,7 @@ fn GameScreen(
         drop(snapshot);
         if idle {
             spawn(async move {
-                tokio::time::sleep(AUTO_ADVANCE_DELAY).await;
+                sleep(AUTO_ADVANCE_DELAY).await;
                 let unchanged = {
                     let current = table.game.peek();
                     (current.turn(), current.phase()) == scheduled_for
@@ -851,6 +899,26 @@ fn GameScreen(
         }
         _ => None,
     };
+    let searching = match held_now {
+        Some(Held::SearchHero { card }) => Some((
+            card,
+            snapshot
+                .hero_deck(active_player)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|hero| {
+                    snapshot.can_perform(
+                        active_player,
+                        Action::PlayItem {
+                            card,
+                            target: Some(hero.id),
+                        },
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )),
+        _ => None,
+    };
     let ctx = ViewCtx::new(&snapshot, viewer);
     let response = snapshot
         .pending_attack()
@@ -882,7 +950,6 @@ fn GameScreen(
     let zoom_value = zoom();
     let hand = bottom_view.hand.clone();
     let hero_hand = bottom_view.hero_hand.clone();
-    let specials = bottom_view.specials.clone();
     let acting_label = match &response {
         Some(response) => format!("{} RESPONDS", names.of(response.defender)),
         None => names.of(active_player).to_string(),
@@ -924,8 +991,6 @@ fn GameScreen(
                         table.close_inspect();
                     } else if table.held.peek().is_some() {
                         table.cancel();
-                    } else {
-                        table.dock.clone().set(None);
                     }
                 }
             },
@@ -1104,7 +1169,7 @@ fn GameScreen(
             section {
                 class: "table-layout",
                 aria_label: "Two-player game table",
-                style: "zoom: {zoom_value}%;",
+                style: "--zoom: {zoom_value as f64 / 100.0};",
                 FieldRow {
                     key: "{top}",
                     view: top_view,
@@ -1164,6 +1229,18 @@ fn GameScreen(
                                 }
                             }
                         }
+                        if let Some((card, heroes)) = searching.clone() {
+                            for hero in heroes {
+                                button {
+                                    key: "{hero.id}",
+                                    class: "chip-button search-hero",
+                                    onclick: move |_| {
+                                        table.act(Action::PlayItem { card, target: Some(hero.id) });
+                                    },
+                                    "{hero.name}"
+                                }
+                            }
+                        }
                         button { class: "chip-button", onclick: move |_| table.cancel(), "CANCEL (ESC)" }
                     }
                     if let Some(text) = message() {
@@ -1186,7 +1263,7 @@ fn GameScreen(
                     targets,
                 }
             }
-            Dock { hand, hero_hand, specials, open: dock(), held: held_now }
+            Dock { hand, hero_hand, hidden: hand_hidden(), held: held_now }
             if let Some(hero) = inspected {
                 HeroInspector { hero }
             }
@@ -1199,9 +1276,32 @@ fn local_data_version() -> u64 {
     data_fingerprint(&[&read_data("cards.yaml"), &read_data("abilities.yaml")])
 }
 
+/// Desktop reads the repository's `data/` at run time, so YAML edits apply
+/// without a rebuild.
+#[cfg(feature = "desktop")]
 fn read_data(file: &str) -> String {
     let path = format!("{}/data/{file}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("could not read {path}: {error}"))
+}
+
+/// The browser has no file system, so the web build compiles `data/` in.
+#[cfg(feature = "web")]
+fn read_data(file: &str) -> String {
+    match file {
+        "cards.yaml" => include_str!("../data/cards.yaml"),
+        "decks.yaml" => include_str!("../data/decks.yaml"),
+        "abilities.yaml" => include_str!("../data/abilities.yaml"),
+        _ => panic!("no bundled data file {file}"),
+    }
+    .to_string()
+}
+
+/// Waits without blocking, on either platform.
+async fn sleep(duration: Duration) {
+    #[cfg(feature = "desktop")]
+    tokio::time::sleep(duration).await;
+    #[cfg(feature = "web")]
+    gloo_timers::future::sleep(duration).await;
 }
 
 /// Deals a game for the chosen decks, or says why the decks don't work.
@@ -1212,7 +1312,7 @@ fn new_game(setup: &MatchSetup) -> Result<Game, String> {
     };
     let mut game = Game::from_decks(&read_data("cards.yaml"), setup.decks.clone(), config)
         .map_err(|error| format!("Those decks can't be played: {error}"))?;
-    game.load_hero_abilities(format!("{}/data/abilities.yaml", env!("CARGO_MANIFEST_DIR")))
+    game.load_hero_abilities_str(&read_data("abilities.yaml"))
         .map_err(|error| format!("Hero abilities failed to load: {error}"))?;
     Ok(game)
 }
@@ -1344,7 +1444,6 @@ struct HeroView {
 struct HandHeroView {
     definition: HeroDefinition,
     portrait: String,
-    special: bool,
     /// Roles this hero can legally be summoned into right now.
     summon_roles: Vec<Role>,
 }
@@ -1370,12 +1469,34 @@ struct PlayerView {
     frontline: Vec<Option<HeroView>>,
     support: Vec<HeroView>,
     hero_hand: Vec<HandHeroView>,
-    specials: Vec<HandHeroView>,
     hand: Vec<CardView>,
     supply: u16,
-    deck_size: usize,
-    hero_deck_size: usize,
-    purgatory: usize,
+    /// Private piles: contents are only shown on hover for the owner's own
+    /// view (see [`Pile`]). Sorted by name, since the real order stays
+    /// hidden.
+    specials: PileView,
+    hero_deck: PileView,
+    mixed_deck: PileView,
+    /// The Purgatórium is public: both players can see what's in it.
+    purgatory: PileView,
+}
+
+/// A pile of cards or heroes nobody plays from directly: just a count, with
+/// its contents (sorted, not in the real order) revealed to whoever may see
+/// them.
+#[derive(Clone, PartialEq)]
+struct PileView {
+    count: usize,
+    names: Vec<String>,
+}
+
+fn pile_view<T>(items: &[T], name: impl Fn(&T) -> String) -> PileView {
+    let mut names: Vec<String> = items.iter().map(name).collect();
+    names.sort();
+    PileView {
+        count: names.len(),
+        names,
+    }
 }
 
 /// The pending attack, as the defender's response bar shows it.
@@ -1526,27 +1647,16 @@ fn player_view(game: &Game, player: PlayerId, ctx: &ViewCtx) -> PlayerView {
         }
     }
     support.sort_by_key(|hero| hero.definition.id);
-    let hand_hero_view = |definition: HeroDefinition, special: bool| HandHeroView {
+    let hand_hero_view = |definition: HeroDefinition| HandHeroView {
         portrait: portrait_uri(player, definition.id),
-        summon_roles: if special {
-            Vec::new()
-        } else {
-            summon_roles(game, player, definition.id, None)
-        },
-        special,
+        summon_roles: summon_roles(game, player, definition.id, None),
         definition,
     };
     let hero_hand = game
         .hero_hand(player)
         .unwrap_or_default()
         .into_iter()
-        .map(|hero| hand_hero_view(hero, false))
-        .collect();
-    let specials = game
-        .special_hero_reserve(player)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|hero| hand_hero_view(hero, true))
+        .map(hand_hero_view)
         .collect();
     let playable = game.playable_cards(player);
     let hand = game
@@ -1578,16 +1688,18 @@ fn player_view(game: &Game, player: PlayerId, ctx: &ViewCtx) -> PlayerView {
         } else {
             hero_view(game, player, commander_id, ctx)
         },
-        commander_deployable: game.can_perform(player, Action::DeployCommander),
+        commander_deployable: game.can_perform(player, Action::DeployCommander { slot: None }),
         frontline,
         support,
         hero_hand,
-        specials,
         hand,
         supply: game.supply(player).unwrap_or_default(),
-        deck_size: game.deck_size(player).unwrap_or_default(),
-        hero_deck_size: game.hero_deck_size(player).unwrap_or_default(),
-        purgatory: game.purgatory(player).map_or(0, |heroes| heroes.len()),
+        specials: pile_view(&game.special_hero_reserve(player).unwrap_or_default(), |hero| {
+            hero.name.clone()
+        }),
+        hero_deck: pile_view(&game.hero_deck(player).unwrap_or_default(), |hero| hero.name.clone()),
+        mixed_deck: pile_view(&game.mixed_deck(player).unwrap_or_default(), |card| card.name.clone()),
+        purgatory: pile_view(&game.purgatory(player).unwrap_or_default(), |hero| hero.name.clone()),
     }
 }
 
@@ -1623,9 +1735,10 @@ fn FieldRow(
                     span { "SUPPLY " strong { "{view.supply}" } }
                     span { "HAND " strong { "{view.hand.len()}" } }
                     span { "HEROES " strong { "{view.hero_hand.len()}" } }
-                    span { "HERO DECK " strong { "{view.hero_deck_size}" } }
-                    span { "DECK " strong { "{view.deck_size}" } }
-                    span { title: "Purgatórium", "PURGATORY " strong { "{view.purgatory}" } }
+                    Pile { label: "SPECIAL", pile: view.specials, revealed: active }
+                    Pile { label: "HERO DECK", pile: view.hero_deck, revealed: active }
+                    Pile { label: "DECK", pile: view.mixed_deck, revealed: active }
+                    Pile { label: "PURGATORY", pile: view.purgatory, revealed: true }
                 }
             }
             div { class: "player-board",
@@ -1639,7 +1752,7 @@ fn FieldRow(
                     if active && view.commander_deployable {
                         button {
                             class: "chip-button deploy-button",
-                            onclick: move |_| table.act(Action::DeployCommander),
+                            onclick: move |_| table.toggle(Held::Commander),
                             "DEPLOY COMMANDER"
                         }
                     }
@@ -1656,15 +1769,32 @@ fn FieldRow(
     }
 }
 
-/// Dismissible drawers over the bottom of the table holding the active
-/// player's hand and hero hand. They tuck away while something is held so
-/// the field underneath is free to drop on.
+/// A pile nobody plays from directly: just a count, with its contents
+/// (sorted, not the real order) revealed on hover when `revealed` is set —
+/// for the owner's own private piles, or always for the public Purgatórium.
+#[component]
+fn Pile(label: &'static str, pile: PileView, revealed: bool) -> Element {
+    let title = if !revealed {
+        "Hidden".to_string()
+    } else if pile.names.is_empty() {
+        "Empty".to_string()
+    } else {
+        pile.names.join("\n")
+    };
+    rsx! {
+        span { class: "pile-counter", title: "{title}", "{label} " strong { "{pile.count}" } }
+    }
+}
+
+/// The active player's hands, fanned along the bottom edge: heroes on the
+/// left, mixed cards in the middle. Cards peek out; pointing at the fan lifts
+/// it and pointing at a card raises it upright. Everything tucks away while
+/// something is held so the field underneath is free to drop on.
 #[component]
 fn Dock(
     hand: Vec<CardView>,
     hero_hand: Vec<HandHeroView>,
-    specials: Vec<HandHeroView>,
-    open: Option<DockTab>,
+    hidden: bool,
     held: Option<Held>,
 ) -> Element {
     let table = use_context::<Table>();
@@ -1678,74 +1808,70 @@ fn Dock(
     } else {
         "dock"
     };
-    let tab_class = |tab: DockTab| {
-        if open == Some(tab) {
-            "dock-tab open"
-        } else {
-            "dock-tab"
-        }
-    };
+    let hero_count = hero_hand.len();
+    let card_count = hand.len();
+    let hero_total = hero_hand.len();
+
+    if hidden {
+        return rsx! {
+            div { class: "{dock_class}",
+                button {
+                    class: "hand-reveal",
+                    onclick: move |_| table.hand_hidden.clone().set(false),
+                    "SHOW HAND · {card_count} CARDS · {hero_count} HEROES"
+                }
+            }
+        };
+    }
 
     rsx! {
         div { class: "{dock_class}",
-            div { class: "dock-tabs",
-                button {
-                    class: tab_class(DockTab::Hand),
-                    onclick: move |_| table.toggle_dock(DockTab::Hand),
-                    "HAND {hand.len()}"
-                    if playable > 0 { span { class: "dock-badge", "{playable} PLAYABLE" } }
+            div { class: "fan fan-heroes",
+                span { class: "fan-label",
+                    "HEROES {hero_count}"
+                    if summonable > 0 { span { class: "fan-badge", "{summonable} READY" } }
                 }
-                button {
-                    class: tab_class(DockTab::Heroes),
-                    onclick: move |_| table.toggle_dock(DockTab::Heroes),
-                    "HEROES {hero_hand.len()}"
-                    if summonable > 0 { span { class: "dock-badge", "{summonable} READY" } }
+                if hero_hand.is_empty() {
+                    span { class: "fan-empty", "No heroes in hand" }
+                }
+                for (index, hero) in hero_hand.into_iter().enumerate() {
+                    div {
+                        key: "{hero.definition.id}",
+                        class: "fan-slot",
+                        style: fan_style(index, hero_total),
+                        HandHero { hero, active: true, held }
+                    }
                 }
             }
-            if let Some(tab) = open {
-                div { class: "dock-panel",
-                    button {
-                        class: "dock-close",
-                        aria_label: "Close",
-                        onclick: move |_| table.dock.clone().set(None),
-                        "×"
-                    }
-                    match tab {
-                        DockTab::Hand => rsx! {
-                            if hand.is_empty() {
-                                div { class: "empty-hand", "No cards in hand" }
-                            } else {
-                                div { class: "hand-list",
-                                    for card in hand {
-                                        HandCard { key: "{card.card.id}", card, active: true, held }
-                                    }
-                                }
-                            }
-                        },
-                        DockTab::Heroes => rsx! {
-                            if hero_hand.is_empty() {
-                                div { class: "empty-hand", "No heroes in hand — draw one at the end of your turn" }
-                            } else {
-                                div { class: "reserve-list",
-                                    for hero in hero_hand {
-                                        HandHero { key: "{hero.definition.id}", hero, active: true, held }
-                                    }
-                                }
-                            }
-                            if !specials.is_empty() {
-                                p { class: "dock-section-title", "SPECIAL HEROES · ONLY SUMMONED BY ABILITIES" }
-                                div { class: "reserve-list",
-                                    for hero in specials {
-                                        HandHero { key: "{hero.definition.id}", hero, active: false, held }
-                                    }
-                                }
-                            }
-                        },
+            div { class: "fan fan-hand",
+                span { class: "fan-label",
+                    "HAND {card_count}"
+                    if playable > 0 { span { class: "fan-badge", "{playable} PLAYABLE" } }
+                }
+                if hand.is_empty() {
+                    span { class: "fan-empty", "No cards in hand" }
+                }
+                for (index, card) in hand.into_iter().enumerate() {
+                    div {
+                        key: "{card.card.id}",
+                        class: "fan-slot",
+                        style: fan_style(index, card_count),
+                        HandCard { card, active: true, held }
                     }
                 }
             }
         }
     }
+}
+
+/// Places card `index` of `count` on the fan's arc: its offset from the
+/// middle (`--o`, in card steps) and how far the arc drops there (`--drop`).
+/// Past seven cards the fan closes up instead of growing wider.
+fn fan_style(index: usize, count: usize) -> String {
+    let span = count.max(1) - 1;
+    let squeeze = if span > 6 { 6.0 / span as f64 } else { 1.0 };
+    let offset = (index as f64 - span as f64 / 2.0) * squeeze;
+    format!("--o: {offset:.3}; --drop: {:.3};", offset * offset)
 }
 
 /// A player's heroes: five numbered frontline slots and the support zone.
@@ -1871,7 +1997,8 @@ fn HeroCard(hero: HeroView, active: bool, held: Option<Held>, targets: Vec<Spot>
     let is_target = on_field && targets.contains(&spot);
     let is_held = held == Some(Held::Hero(id))
         || matches!(held, Some(Held::Card { source: Some(source), .. }) if source == id)
-        || matches!(held, Some(Held::HeroAbility { hero, .. }) if hero == id);
+        || matches!(held, Some(Held::HeroAbility { hero, .. }) if hero == id)
+        || matches!(held, Some(Held::RoleChange { hero, .. }) if hero == id);
     let owner = hero.owner;
     let abilities_open = *table.open_abilities.read() == Some((owner, id));
     let pickable = active && hero.can_attack;
@@ -2050,10 +2177,21 @@ fn HeroCard(hero: HeroView, active: bool, held: Option<Held>, targets: Vec<Spot>
                     for role in hero.role_options.clone() {
                         button {
                             class: "chip-button role-button {role_class(role)}",
-                            title: "Change role to {role_label(role)} (spends this hero's turn)",
+                            title: if role.is_frontline() && hero.role != Some(role) && !hero.role.is_some_and(Role::is_frontline) {
+                                "Change role to {role_label(role)} — then pick a frontline slot.".to_string()
+                            } else {
+                                "Change role to {role_label(role)} (spends this hero's turn)".to_string()
+                            },
                             onclick: move |event| {
                                 event.stop_propagation();
-                                table.act(Action::ChangeRole { hero: id, role, slot: None });
+                                // Moving onto the frontline from the support zone: let
+                                // the player choose which slot, instead of always
+                                // taking the leftmost free one.
+                                if role.is_frontline() && !hero.role.is_some_and(Role::is_frontline) {
+                                    table.toggle(Held::RoleChange { hero: id, role });
+                                } else {
+                                    table.act(Action::ChangeRole { hero: id, role, slot: None });
+                                }
                             },
                             "→ {role_short(role)}"
                         }
@@ -2276,12 +2414,8 @@ fn HandHero(hero: HandHeroView, active: bool, held: Option<Held>) -> Element {
     if let Some(direction) = hero.definition.taunt {
         roles.push_str(&format!(" · TAUNT {}", taunt_arrow(direction)));
     }
-    let role_text = if hero.special {
-        format!("SPECIAL · {roles}")
-    } else {
-        roles
-    };
-    let mut classes = vec!["reserve-hero"];
+    let role_text = roles;
+    let mut classes = vec!["hand-hero"];
     if summonable {
         classes.push("pickable");
     }
@@ -2291,7 +2425,7 @@ fn HandHero(hero: HandHeroView, active: bool, held: Option<Held>) -> Element {
     let class_name = classes.join(" ");
 
     rsx! {
-        div {
+        article {
             class: "{class_name}",
             draggable: if summonable { "true" } else { "false" },
             ondragstart: move |_| table.start_drag(Held::HandHero(id)),
@@ -2301,8 +2435,12 @@ fn HandHero(hero: HandHeroView, active: bool, held: Option<Held>) -> Element {
                     table.toggle(Held::HandHero(id));
                 }
             },
+            div { class: "hand-hero-top",
+                span { "HERO" }
+                span { class: "hand-hero-cost", "{hero.definition.summon_cost} SUP" }
+            }
             img {
-                class: "reserve-portrait",
+                class: "hand-hero-portrait",
                 src: "{hero.portrait}",
                 alt: "",
                 title: "View {hero.definition.name}",
@@ -2314,27 +2452,24 @@ fn HandHero(hero: HandHeroView, active: bool, held: Option<Held>) -> Element {
                     table.inspect(owner, id);
                 },
             }
-            div { class: "reserve-text",
-                span { class: "reserve-name", "{hero.definition.name}" }
-                span { class: "reserve-role", "{role_text}" }
-                span { class: "reserve-stats",
-                    "ATK {hero.definition.attack} · DEF {hero.definition.defense} · GEN {hero.definition.genome}"
-                }
+            strong { class: "hand-hero-name", title: "{hero.definition.name}", "{hero.definition.name}" }
+            span { class: "hand-hero-roles", "{role_text}" }
+            div { class: "hand-hero-stats",
+                Stat { label: "ATK", value: hero.definition.attack.to_string() }
+                Stat { label: "DEF", value: hero.definition.defense.to_string() }
+                Stat { label: "GEN", value: hero.definition.genome.to_string() }
             }
-            div { class: "reserve-side",
-                span { class: "reserve-cost", "{hero.definition.summon_cost} SUP" }
-                if summonable {
-                    div { class: "reserve-actions",
-                        for role in hero.summon_roles.clone() {
-                            button {
-                                class: "chip-button role-button {role_class(role)}",
-                                title: "Summon as {role_label(role)}",
-                                onclick: move |event| {
-                                    event.stop_propagation();
-                                    table.act(Action::Summon { hero: id, role, slot: None });
-                                },
-                                "+ {role_short(role)}"
-                            }
+            if summonable {
+                div { class: "hand-hero-actions",
+                    for role in hero.summon_roles.clone() {
+                        button {
+                            class: "chip-button role-button {role_class(role)}",
+                            title: "Summon as {role_label(role)}",
+                            onclick: move |event| {
+                                event.stop_propagation();
+                                table.act(Action::Summon { hero: id, role, slot: None });
+                            },
+                            "+ {role_short(role)}"
                         }
                     }
                 }
@@ -2367,7 +2502,8 @@ fn HandCard(card: CardView, active: bool, held: Option<Held>) -> Element {
         kind.to_string()
     };
     let playable = active && card.playable;
-    let is_held = matches!(held, Some(Held::Card { card, .. }) if card == id);
+    let is_held = matches!(held, Some(Held::Card { card, .. }) if card == id)
+        || matches!(held, Some(Held::SearchHero { card }) if card == id);
     let mut classes = vec!["hand-card".to_string(), format!("{accent}-card")];
     if playable {
         classes.push("playable".into());
@@ -2634,6 +2770,16 @@ fn held_hint(game: &Game, player: PlayerId, held: Held) -> String {
             None => format!("Summon {} as:", hero_name(hero)),
         },
         Held::Hero(hero) => format!("{} — drop on an enemy hero to attack.", hero_name(hero)),
+        Held::Commander => {
+            "Deploying the commander — drop it on a frontline slot, or the field for the first free one."
+                .into()
+        }
+        Held::SearchHero { .. } => "Searching the hero deck — pick a hero:".into(),
+        Held::RoleChange { hero, role } => format!(
+            "Moving {} to {} — drop it on a frontline slot, or the field for the first free one.",
+            hero_name(hero),
+            role_label(role)
+        ),
         Held::HeroAbility { hero, ability } => {
             let name = game
                 .hero_definition(player, hero)

@@ -1,3 +1,11 @@
 [application]
 name = "gemknight"
 default_platform = "desktop"
+
+[web.app]
+title = "Gemknight"
+
+# `dx serve --platform web` forwards API calls to a local account server, so
+# the browser build talks to its own origin both in development and behind Caddy.
+[[web.proxy]]
+backend = "http://127.0.0.1:3000/api/"

@@ -12,6 +12,17 @@ dx serve --platform desktop
 
 You can also compile and launch it with `cargo run`.
 
+### Web
+
+The same app also builds for the browser (needs `rustup target add wasm32-unknown-unknown` and `cargo install dioxus-cli@0.7.10 --locked`):
+
+```sh
+dx serve --platform web --no-default-features --features web           # dev server, forwards /api to 127.0.0.1:3000
+dx bundle --platform web --release --no-default-features --features web # static files in target/dx/gemknight/release/web/public
+```
+
+The web build compiles `data/*.yaml` in and talks to `/api` on the origin that serves it, so host the static files and the account server on the same address (or set `GEMKNIGHT_SERVER` when building). It has no window controls; everything else matches the desktop app.
+
 ## Accounts server
 
 Players log in from the lobby, so start the account server first (from the repository root):
@@ -20,7 +31,7 @@ Players log in from the lobby, so start the account server first (from the repos
 cargo run -p gemknight-server
 ```
 
-It listens on `127.0.0.1:3000` and keeps users, sessions, custom decks and match results in `gemknight.db`. Set `GEMKNIGHT_ADDR`, `GEMKNIGHT_DB` or `GEMKNIGHT_CARDS` to change the address, database file or card catalog. The game finds the server through `GEMKNIGHT_SERVER` (default `http://127.0.0.1:3000`).
+It listens on `127.0.0.1:3000` and keeps users, sessions, custom decks and match results in `gemknight.db`. Set `GEMKNIGHT_ADDR`, `GEMKNIGHT_DB` or `GEMKNIGHT_CARDS` to change the address, database file or card catalog, and `GEMKNIGHT_REGISTRATION=closed` to stop new sign-ups (existing accounts still log in). The game finds the server through `GEMKNIGHT_SERVER` (default `http://127.0.0.1:3000`).
 
 In the lobby each seat logs in, registers or plays as a guest, then picks a deck: the presets from `data/decks.yaml`, or the player's own decks saved on the server (`POST /api/decks`; there is no deck editor yet). When a game between two logged-in players ends, the result is recorded for both and their win/loss records update. Guest games aren't recorded.
 

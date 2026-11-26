@@ -11,15 +11,19 @@ default-run = "gemknight"
 # account server can depend on it with `default-features = false`.
 [features]
 default = ["desktop"]
-desktop = ["dep:dioxus", "dep:reqwest", "dep:tokio"]
+# Shared by both front ends; pick one of `desktop` or `web`.
+ui = ["dep:dioxus", "dep:reqwest"]
+desktop = ["ui", "dioxus/desktop", "dep:tokio"]
+# Browser build: `dx serve --platform web` (see README).
+web = ["ui", "dioxus/web", "dep:gloo-timers", "dep:web-sys"]
 
 [[bin]]
 name = "gemknight"
 path = "src/main.rs"
-required-features = ["desktop"]
+required-features = ["ui"]
 
 [dependencies]
-dioxus = { version = "0.7", features = ["desktop"], optional = true }
+dioxus = { version = "0.7", optional = true }
 gemknight-api = { path = "api" }
 rand = "0.9"
 regex = "1"
@@ -27,6 +31,12 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
 tokio = { version = "1", features = ["time"], optional = true }
+gloo-timers = { version = "0.3", features = ["futures"], optional = true }
+web-sys = { version = "0.3", features = ["Location", "Window"], optional = true }
+
+# rand needs the browser's crypto source on wasm.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [dev-dependencies]
 serde_json = "1"

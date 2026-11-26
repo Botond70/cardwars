@@ -5,6 +5,7 @@
 //! - `GEMKNIGHT_DB`    SQLite file (default `gemknight.db`)
 //! - `GEMKNIGHT_CARDS` card catalog (default `data/cards.yaml`)
 //! - `GEMKNIGHT_ABILITIES` hero abilities (default `data/abilities.yaml`)
+//! - `GEMKNIGHT_REGISTRATION` `open` (default) or `closed` to refuse new accounts
 //!
 //! Online players' clients must use the same card and ability files.
 
@@ -20,6 +21,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db_path = env_or("GEMKNIGHT_DB", "gemknight.db");
     let cards_path = env_or("GEMKNIGHT_CARDS", "data/cards.yaml");
     let abilities_path = env_or("GEMKNIGHT_ABILITIES", "data/abilities.yaml");
+    let registration_open = match env_or("GEMKNIGHT_REGISTRATION", "open").as_str() {
+        "open" => true,
+        "closed" => false,
+        other => return Err(format!("GEMKNIGHT_REGISTRATION must be open or closed, not {other}").into()),
+    };
 
     let read = |path: &str| {
         std::fs::read_to_string(path).map_err(|error| format!("could not read {path}: {error}"))
@@ -32,7 +38,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    println!("Gemknight server listening on http://{addr} (database {db_path})");
-    axum::serve(listener, router(AppState::new(db, rules))).await?;
+    println!(
+        "Gemknight server listening on http://{addr} (database {db_path}, registration {})",
+        if registration_open { "open" } else { "closed" }
+    );
+    let state = AppState::new(db, rules).with_registration(registration_open);
+    axum::serve(listener, router(state)).await?;
     Ok(())
 }

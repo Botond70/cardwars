@@ -869,6 +869,89 @@ fn short_supply_lets_the_player_choose_who_goes_without() {
     assert!(game.players[0].hero(2).unwrap().halved_by_shortage);
 }
 
+fn supply_card(id: CardId) -> MixedCard {
+    card(
+        id,
+        MixedCardKind::Item {
+            effect: ItemEffect::GenerateSupply { amount: 1 },
+            reaction: false,
+        },
+    )
+}
+
+#[test]
+fn hand_over_the_limit_blocks_other_actions_until_discarded() {
+    let mut game = start_game();
+    to_main(&mut game);
+    for id in 0..8 {
+        hand_card(&mut game, 0, supply_card(id));
+    }
+    assert_eq!(game.hand(0).unwrap().len(), 8);
+    assert!(game.has_available_action(), "the forced discard blocks auto-advance");
+    assert_eq!(
+        game.summon_hero(0, 1, Role::Attacker, None),
+        Err(GameError::HandOverLimit)
+    );
+    game.discard_excess_card(0, 0).unwrap();
+    assert_eq!(game.hand(0).unwrap().len(), 7);
+    assert!(game.summon_hero(0, 1, Role::Attacker, None).is_ok());
+}
+
+#[test]
+fn end_of_turn_draw_pauses_for_a_forced_discard_then_resumes() {
+    let mut game = start_game();
+    for id in 0..7 {
+        hand_card(&mut game, 0, supply_card(id));
+    }
+    to_combat(&mut game); // Preparation -> Main -> Combat
+    game.advance_phase().unwrap(); // Combat -> End
+    assert_eq!(game.phase(), Phase::End);
+
+    // The end-of-turn draw pushes the hand to 8: the turn can't pass yet.
+    game.advance_phase().unwrap();
+    assert_eq!(game.hand(0).unwrap().len(), 8);
+    assert_eq!(game.phase(), Phase::End);
+    assert_eq!(game.active_player(), 0);
+    assert_eq!(game.advance_phase(), Err(GameError::HandOverLimit));
+
+    game.discard_excess_card(0, 0).unwrap();
+    assert_eq!(game.hand(0).unwrap().len(), 7);
+    game.advance_phase().unwrap();
+    assert_eq!(game.active_player(), 1, "the turn passes once resolved");
+    assert_eq!(game.hand(0).unwrap().len(), 7, "no second draw was taken");
+}
+
+#[test]
+fn search_hero_picks_a_chosen_hero_instead_of_drawing_blind() {
+    let mut game = start_with(GameConfig {
+        starting_hero_hand: 0,
+        ..config()
+    });
+    to_main(&mut game);
+    hand_card(
+        &mut game,
+        0,
+        card(
+            900,
+            MixedCardKind::Item {
+                effect: ItemEffect::SearchHero { cost: 2 },
+                reaction: false,
+            },
+        ),
+    );
+    game.players[0].supply = 5;
+    assert!(game.players[0].hero_deck.iter().any(|h| h.id == 3), "hero 3 starts in the deck");
+    assert_eq!(
+        game.play_item(0, 900, None),
+        Err(GameError::InvalidTarget),
+        "a search must name which hero"
+    );
+    game.play_item(0, 900, Some(3)).unwrap();
+    assert!(game.hero_hand(0).unwrap().iter().any(|h| h.id == 3));
+    assert!(!game.players[0].hero_deck.iter().any(|h| h.id == 3));
+    assert_eq!(game.supply(0), Some(3));
+}
+
 #[test]
 fn withholding_is_only_for_a_shortage() {
     let mut game = start_game();
@@ -938,6 +1021,31 @@ fn summoning_a_hero_avoids_the_forced_commander() {
 }
 
 #[test]
+fn commander_deploys_once_frontline_is_empty_even_with_a_full_support_zone() {
+    let mut game = start_with(GameConfig {
+        starting_hero_hand: 0,
+        ..config()
+    });
+    place(&mut game, 0, hero(999, Role::Support, 1, 1), Role::Support, 0);
+    game.advance_phase().unwrap();
+    assert!(game.commander_deployed(0));
+}
+
+#[test]
+fn commander_deploy_lets_the_player_pick_a_slot() {
+    let mut game = start_game();
+    for _ in 0..2 {
+        end_turn(&mut game);
+        end_turn(&mut game);
+    }
+    to_main(&mut game);
+    assert!(game.must_deploy_commander(0), "may also be deployed by hand now");
+    game.deploy_commander(0, Some(3)).unwrap();
+    assert!(game.commander_deployed(0));
+    assert_eq!(game.hero_slot(0, 0), Some(3));
+}
+
+#[test]
 fn forced_commander_deploys_even_without_supply() {
     let mut game = start_with(GameConfig {
         starting_hero_hand: 0,
@@ -969,6 +1077,17 @@ fn commander_produces_while_off_the_field() {
     game.players[0].supply = 0;
     game.prepare_active_player();
     assert_eq!(game.supply(0), Some(5));
+}
+
+#[test]
+fn commander_does_not_produce_on_the_frontline() {
+    let mut game = start_game();
+    let mut commander = take_hero(&mut game, 0, 0);
+    commander.supply_production = 5;
+    place(&mut game, 0, commander, Role::Attacker, 0);
+    game.players[0].supply = 0;
+    game.prepare_active_player();
+    assert_eq!(game.supply(0), Some(0));
 }
 
 // -- Traits ----------------------------------------------------------------
@@ -1476,7 +1595,12 @@ fn play_some_moves(game: &mut Game, turns: u32) -> Vec<(PlayerId, Move)> {
             .map(|_| Move::Act {
                 action: Action::PassResponse,
             });
-        let mv = pass.or(summon).or(attack).unwrap_or(Move::Advance);
+        let discard = game.hand(seat).filter(|hand| hand.len() > MAX_HAND_SIZE).map(|hand| {
+            Move::Act {
+                action: Action::DiscardCard { card: hand[0] },
+            }
+        });
+        let mv = pass.or(discard).or(summon).or(attack).unwrap_or(Move::Advance);
         game.apply_move(seat, mv).unwrap();
         log.push((seat, mv));
     }

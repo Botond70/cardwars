@@ -72,6 +72,8 @@ pub struct AppState {
     /// Live online games, rebuilt from their move log when missing. Lock
     /// order: `games` before `db`, never the other way round.
     games: Arc<Mutex<HashMap<MatchId, Game>>>,
+    /// Whether `POST /api/register` creates accounts.
+    registration_open: bool,
 }
 
 impl AppState {
@@ -80,7 +82,14 @@ impl AppState {
             db: Arc::new(Mutex::new(db)),
             rules: Arc::new(rules),
             games: Arc::default(),
+            registration_open: true,
         }
+    }
+
+    /// Opens or closes sign-ups; existing accounts can always log in.
+    pub fn with_registration(mut self, open: bool) -> Self {
+        self.registration_open = open;
+        self
     }
 
     pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
@@ -460,6 +469,12 @@ async fn register(
     State(state): State<AppState>,
     Json(credentials): Json<Credentials>,
 ) -> ApiResult<(StatusCode, Json<AuthResponse>)> {
+    if !state.registration_open {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Registration is closed on this server. Log in or play as a guest.",
+        ));
+    }
     let username = credentials.username.trim().to_string();
     validate_username(&username).map_err(ApiError::bad_request)?;
     validate_password(&credentials.password).map_err(ApiError::bad_request)?;
