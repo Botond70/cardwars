@@ -49,7 +49,7 @@ abilities:
     name: Thor Rain
     heroes: [3]
     genome_cost: 1
-    text: "Képes 3 Hőst egyszere támadni."
+    text: "Képes 3 Hőst egyszerre támadni."
     effect: { type: attack, power: 4, extra_targets: 2 }
   - id: 2008
     name: Rosebush Sentinel
@@ -74,7 +74,7 @@ abilities:
     name: Lightning Strike
     heroes: [4]
     genome_cost: 2
-    text: "Képes támogató hősöket támadni. A képesség használata után elkell dobni a felszerelést."
+    text: "Képes támogató hősöket támadni. A képesség használata után el kell dobni a felszerelést."
     effect: { type: attack, power: 8, reaches_support: true, discard_equipment: true }
   - id: 2012
     name: Shockwave
@@ -94,7 +94,7 @@ abilities:
     name: Lumin Igratis
     heroes: [5]
     genome_cost: 2
-    text: "Képes 3 Hőst egyszere támadni beleértve a Támogató karaktereket is."
+    text: "Képes 3 Hőst egyszerre támadni beleértve a Támogató karaktereket is."
     effect: { type: attack, power: 6, extra_targets: 2, reaches_support: true }
   - id: 2015
     name: Lumin Impact
@@ -111,7 +111,7 @@ abilities:
     name: Ametist Seal
     heroes: [5]
     genome_cost: 3
-    text: "Képes egy Hőst Down pozícióba fordítani a párbajvégéig. (Nem lehet visszafordítani)"
+    text: "Képes egy Hőst Down pozícióba fordítani a párbaj végéig. (Nem lehet visszafordítani)"
     effect: { type: seal }
 
   # -- Moris Jadelion -------------------------------------------------------
@@ -150,13 +150,13 @@ abilities:
     name: Anima Exos
     heroes: [6]
     genome_cost: 2
-    text: "Megtud idézni egy speciális karaktert."
+    text: "Meg tud idézni egy speciális karaktert."
     effect: { type: summon_special, hero: 50, role: attacker }
   - id: 2024
     name: Gladius Grade
     heroes: [6, 50]
     genome_cost: 4
-    text: "Ha aktiválják ezt a képeséget"
+    text: "Ha aktiválják ezt a képességet"
     effect: { type: manual }
 
   # -- George Citrinion -----------------------------------------------------
@@ -175,7 +175,7 @@ abilities:
     name: Infinitus Volneris
     heroes: [7]
     genome_cost: 0
-    text: "Képes egyszer 2 Hőst támadni."
+    text: "Képes egyszerre 2 Hőst támadni."
     effect: { type: attack, power: 4, extra_targets: 1 }
   - id: 2028
     name: Invicibility Dead
@@ -228,7 +228,7 @@ abilities:
 items:
   - id: 4001
     name: Csata Kürt
-    text: "Minden Lovag Hős támadópontja +4-el növekszik."
+    text: "Minden Lovag Hős támadópontja +4-gyel növekszik."
     effect: { type: buff_class, class: Lovag, attack: 4 }
   - id: 4002
     name: Csata Dob
@@ -244,12 +244,12 @@ items:
     text: "Aktiváláskor kiválasztasz egy saját Hőst valamint az ellenfél egyik Hősét ezután csak egymást támadhatják."
     effect: { type: manual }
   - id: 4005
-    name: Vakitó villanás
+    name: Vakító Villanás
     text: "Abban a körben amiben aktiválták egyik fél sem támadhat."
     reaction: true
     effect: { type: lock_attacks }
   - id: 4006
-    name: Hulla tettem
+    name: Hulla tetem
     text: "Ha van 'Lidérc' hős a pályán minden purgatóriumba küldött Hős után +1 Ellátmányt kap."
     effect: { type: manual }
   - id: 4007
@@ -298,7 +298,7 @@ heroes:
     summon_cost: 5
     upkeep_cost: 5
     supply_production: 5
-    passive: "Ha 1-nél több Hős van az ellenfél Frontvonalán minden hős után +4-el nő a támadópontja és a védekezőpontja."
+    passive: "Ha 1-nél több Hős van az ellenfél Frontvonalán minden hős után +4-gyel nő a támadópontja és a védekezőpontja."
     traits:
       - { type: per_enemy_frontline, attack: 4, defense: 4, min: 2 }
   - id: 2
@@ -412,7 +412,7 @@ heroes:
     summon_cost: 2
     upkeep_cost: 2
     supply_production: 0
-    passive: "Körönként egyszer visszatölti minden Hős Genomját 1-el."
+    passive: "Körönként egyszer visszatölti minden Hős Genomját 1-gyel."
     traits:
       - { type: genome_aura, amount: 1 }
   - id: 10
@@ -542,7 +542,7 @@ heroes:
     summon_cost: 2
     upkeep_cost: 2
     supply_production: 0
-    passive: "Megnöveli a pályán lévő Lidércek támadópontját +4-el."
+    passive: "Megnöveli a pályán lévő Lidércek támadópontját +4-gyel."
     traits:
       - { type: race_attack_aura, race: Lidérc, amount: 4 }
   - id: 108
@@ -586,7 +586,7 @@ special_heroes:
     summon_cost: 4
     upkeep_cost: 4
     supply_production: 0
-    passive: "Amint megidézésre kerül ez a Hős vele együtt megidéződig 2 Giganto Brachius Hős is."
+    passive: "Amint megidézésre kerül ez a Hős vele együtt megidéződik 2 Giganto Brachius Hős is."
     traits:
       - { type: summon_with, heroes: [51, 52] }
   # The sheet has one Giganto Brachius card; two are summoned, so there
@@ -623,7 +623,7 @@ special_heroes:
     summon_cost: 3
     upkeep_cost: 3
     supply_production: 0
-    passive: "A támadását nem lehet elkerüli."
+    passive: "A támadását nem lehet elkerülni."
     traits: [{ type: unavoidable }]
   - id: 151
     name: Léo Gulae Deux
@@ -637,7 +637,7 @@ special_heroes:
     summon_cost: 4
     upkeep_cost: 4
     supply_production: 0
-    passive: "A támadását nem lehet elkerüli."
+    passive: "A támadását nem lehet elkerülni."
     traits: [{ type: unavoidable }]
   - id: 152
     name: Léo Gulae Trois
@@ -651,7 +651,7 @@ special_heroes:
     summon_cost: 4
     upkeep_cost: 4
     supply_production: 0
-    passive: "A támadását nem lehet elkerüli."
+    passive: "A támadását nem lehet elkerülni."
     traits: [{ type: unavoidable }]
   - id: 153
     name: Léo Gulae Quatre
@@ -665,5 +665,5 @@ special_heroes:
     summon_cost: 5
     upkeep_cost: 5
     supply_production: 0
-    passive: "A támadását nem lehet elkerüli."
+    passive: "A támadását nem lehet elkerülni."
     traits: [{ type: unavoidable }]
