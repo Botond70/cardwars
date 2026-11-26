@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
 #[cfg(feature = "desktop")]
@@ -334,6 +335,11 @@ struct Table {
     hand_hidden: Signal<bool>,
     /// The hero shown in the full-screen inspector: (owner, hero).
     inspect: Signal<Option<(PlayerId, HeroId)>>,
+    /// The mixed card shown in the full-screen inspector, and whose deck it
+    /// came from (for resolving hero-name restrictions).
+    card_inspect: Signal<Option<(PlayerId, MixedCard)>>,
+    /// The pile grid currently open: (owner, which pile).
+    pile_open: Signal<Option<(PlayerId, PileKind)>>,
     /// The hero card whose ability buttons are revealed: (owner, hero).
     open_abilities: Signal<Option<(PlayerId, HeroId)>>,
     /// The finished game's result was sent (or skipped).
@@ -467,6 +473,29 @@ impl Table {
 
     fn close_inspect(mut self) {
         self.inspect.set(None);
+    }
+
+    fn inspect_card(mut self, owner: PlayerId, card: MixedCard) {
+        self.card_inspect.set(Some((owner, card)));
+        self.message.set(None);
+    }
+
+    fn close_card_inspect(mut self) {
+        self.card_inspect.set(None);
+    }
+
+    fn toggle_pile(mut self, owner: PlayerId, kind: PileKind) {
+        let next = if *self.pile_open.peek() == Some((owner, kind)) {
+            None
+        } else {
+            Some((owner, kind))
+        };
+        self.pile_open.set(next);
+        self.message.set(None);
+    }
+
+    fn close_pile(mut self) {
+        self.pile_open.set(None);
     }
 
     fn toggle_abilities(mut self, owner: PlayerId, hero: HeroId) {
@@ -715,6 +744,8 @@ fn GameScreen(
     let drop_handled = use_signal(|| false);
     let hand_hidden = use_signal(|| false);
     let inspect = use_signal(|| None::<(PlayerId, HeroId)>);
+    let card_inspect = use_signal(|| None::<(PlayerId, MixedCard)>);
+    let pile_open = use_signal(|| None::<(PlayerId, PileKind)>);
     let open_abilities = use_signal(|| None::<(PlayerId, HeroId)>);
     let reported = use_signal(|| false);
     let mut report_status = use_signal(|| None::<String>);
@@ -733,6 +764,8 @@ fn GameScreen(
         drop_handled,
         hand_hidden,
         inspect,
+        card_inspect,
+        pile_open,
         open_abilities,
         reported,
         report_status,
@@ -945,6 +978,13 @@ fn GameScreen(
     let bottom_view = player_view(&snapshot, bottom, &ctx);
     let top_view = player_view(&snapshot, top, &ctx);
     let inspected = inspect().and_then(|(owner, hero)| hero_view(&snapshot, owner, hero, &ctx));
+    let inspected_card = card_inspect().map(|(owner, card)| CardView {
+        effect: card_effect_text(&snapshot, owner, &card.kind),
+        owners: card_owners(&snapshot, owner, &card.kind),
+        playable: false,
+        instant: None,
+        card,
+    });
     drop(snapshot);
 
     let zoom_value = zoom();
@@ -989,6 +1029,10 @@ fn GameScreen(
                 if event.key() == Key::Escape {
                     if table.inspect.peek().is_some() {
                         table.close_inspect();
+                    } else if table.card_inspect.peek().is_some() {
+                        table.close_card_inspect();
+                    } else if table.pile_open.peek().is_some() {
+                        table.close_pile();
                     } else if table.held.peek().is_some() {
                         table.cancel();
                     }
@@ -1172,6 +1216,7 @@ fn GameScreen(
                 style: "--zoom: {zoom_value as f64 / 100.0};",
                 FieldRow {
                     key: "{top}",
+                    owner: top,
                     view: top_view,
                     name: top_name,
                     active: false,
@@ -1256,6 +1301,7 @@ fn GameScreen(
                 }
                 FieldRow {
                     key: "{bottom}",
+                    owner: bottom,
                     view: bottom_view,
                     name: bottom_name,
                     active: my_move && bottom == active_player,
@@ -1266,6 +1312,9 @@ fn GameScreen(
             Dock { hand, hero_hand, hidden: hand_hidden(), held: held_now }
             if let Some(hero) = inspected {
                 HeroInspector { hero }
+            }
+            if let Some(card) = inspected_card {
+                CardInspector { card }
             }
         }
     }
@@ -1471,9 +1520,9 @@ struct PlayerView {
     hero_hand: Vec<HandHeroView>,
     hand: Vec<CardView>,
     supply: u16,
-    /// Private piles: contents are only shown on hover for the owner's own
-    /// view (see [`Pile`]). Sorted by name, since the real order stays
-    /// hidden.
+    /// Private piles: contents are only shown, and openable, for the
+    /// owner's own view (see [`Pile`]). Sorted by name, since the real
+    /// order stays hidden.
     specials: PileView,
     hero_deck: PileView,
     mixed_deck: PileView,
@@ -1481,22 +1530,95 @@ struct PlayerView {
     purgatory: PileView,
 }
 
-/// A pile of cards or heroes nobody plays from directly: just a count, with
-/// its contents (sorted, not in the real order) revealed to whoever may see
-/// them.
-#[derive(Clone, PartialEq)]
-struct PileView {
-    count: usize,
-    names: Vec<String>,
+/// Which of a player's piles a [`Pile`]/[`PileViewer`] shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PileKind {
+    Specials,
+    HeroDeck,
+    MixedDeck,
+    Purgatory,
 }
 
-fn pile_view<T>(items: &[T], name: impl Fn(&T) -> String) -> PileView {
-    let mut names: Vec<String> = items.iter().map(name).collect();
-    names.sort();
-    PileView {
-        count: names.len(),
-        names,
+/// A hero or card sitting in a pile, grid-worthy.
+#[derive(Clone, PartialEq)]
+enum PileItem {
+    Hero(HeroDefinition),
+    Card(MixedCard),
+}
+
+impl PileItem {
+    fn name(&self) -> &str {
+        match self {
+            PileItem::Hero(hero) => &hero.name,
+            PileItem::Card(card) => &card.name,
+        }
     }
+
+    /// A stable identity for list keys: the hero id, or the card's catalog
+    /// id (shared by every copy of it).
+    fn id(&self) -> u32 {
+        match self {
+            PileItem::Hero(hero) => hero.id,
+            PileItem::Card(card) => card.catalog_id,
+        }
+    }
+}
+
+/// One distinct hero/card in a pile, with how many copies of it are there.
+#[derive(Clone, PartialEq)]
+struct PileEntry {
+    item: PileItem,
+    count: usize,
+}
+
+/// A pile of cards or heroes nobody plays from directly: a grid of distinct
+/// entries (each with a ×N count), revealed to whoever may see them. The
+/// real order stays hidden — entries are sorted by name.
+#[derive(Clone, PartialEq, Default)]
+struct PileView {
+    entries: Vec<PileEntry>,
+}
+
+impl PileView {
+    fn count(&self) -> usize {
+        self.entries.iter().map(|entry| entry.count).sum()
+    }
+}
+
+fn hero_pile_view(heroes: Vec<HeroDefinition>) -> PileView {
+    let mut counts: HashMap<HeroId, (HeroDefinition, usize)> = HashMap::new();
+    for hero in heroes {
+        let id = hero.id;
+        counts.entry(id).or_insert_with(|| (hero, 0)).1 += 1;
+    }
+    let mut entries: Vec<PileEntry> = counts
+        .into_values()
+        .map(|(hero, count)| PileEntry {
+            item: PileItem::Hero(hero),
+            count,
+        })
+        .collect();
+    entries.sort_by(|a, b| a.item.name().cmp(b.item.name()));
+    PileView { entries }
+}
+
+/// Groups by `catalog_id`, since the mixed deck gives every physical copy
+/// of a card its own instance id.
+fn card_pile_view(cards: Vec<MixedCard>) -> PileView {
+    let mut counts: HashMap<CardId, (MixedCard, usize)> = HashMap::new();
+    for card in cards {
+        let id = card.catalog_id;
+        counts.entry(id).or_insert_with(|| (card, 0)).1 += 1;
+    }
+    let mut entries: Vec<PileEntry> = counts
+        .into_values()
+        .map(|(card, count)| PileEntry {
+            item: PileItem::Card(card),
+            count,
+        })
+        .collect();
+    entries.sort_by(|a, b| a.item.name().cmp(b.item.name()));
+    PileView { entries }
 }
 
 /// The pending attack, as the defender's response bar shows it.
@@ -1694,12 +1816,10 @@ fn player_view(game: &Game, player: PlayerId, ctx: &ViewCtx) -> PlayerView {
         hero_hand,
         hand,
         supply: game.supply(player).unwrap_or_default(),
-        specials: pile_view(&game.special_hero_reserve(player).unwrap_or_default(), |hero| {
-            hero.name.clone()
-        }),
-        hero_deck: pile_view(&game.hero_deck(player).unwrap_or_default(), |hero| hero.name.clone()),
-        mixed_deck: pile_view(&game.mixed_deck(player).unwrap_or_default(), |card| card.name.clone()),
-        purgatory: pile_view(&game.purgatory(player).unwrap_or_default(), |hero| hero.name.clone()),
+        specials: hero_pile_view(game.special_hero_reserve(player).unwrap_or_default()),
+        hero_deck: hero_pile_view(game.hero_deck(player).unwrap_or_default()),
+        mixed_deck: card_pile_view(game.mixed_deck(player).unwrap_or_default()),
+        purgatory: hero_pile_view(game.purgatory(player).unwrap_or_default()),
     }
 }
 
@@ -1711,6 +1831,7 @@ fn player_view(game: &Game, player: PlayerId, ctx: &ViewCtx) -> PlayerView {
 /// the support zone. Hands are deliberately not shown here (see [`Dock`]).
 #[component]
 fn FieldRow(
+    owner: PlayerId,
     view: PlayerView,
     name: String,
     active: bool,
@@ -1735,10 +1856,10 @@ fn FieldRow(
                     span { "SUPPLY " strong { "{view.supply}" } }
                     span { "HAND " strong { "{view.hand.len()}" } }
                     span { "HEROES " strong { "{view.hero_hand.len()}" } }
-                    Pile { label: "SPECIAL", pile: view.specials, revealed: active }
-                    Pile { label: "HERO DECK", pile: view.hero_deck, revealed: active }
-                    Pile { label: "DECK", pile: view.mixed_deck, revealed: active }
-                    Pile { label: "PURGATORY", pile: view.purgatory, revealed: true }
+                    Pile { owner, kind: PileKind::Specials, label: "SPECIAL", pile: view.specials, revealed: active }
+                    Pile { owner, kind: PileKind::HeroDeck, label: "HERO DECK", pile: view.hero_deck, revealed: active }
+                    Pile { owner, kind: PileKind::MixedDeck, label: "DECK", pile: view.mixed_deck, revealed: active }
+                    Pile { owner, kind: PileKind::Purgatory, label: "PURGATORY", pile: view.purgatory, revealed: true }
                 }
             }
             div { class: "player-board",
@@ -1769,20 +1890,106 @@ fn FieldRow(
     }
 }
 
-/// A pile nobody plays from directly: just a count, with its contents
-/// (sorted, not the real order) revealed on hover when `revealed` is set —
-/// for the owner's own private piles, or always for the public Purgatórium.
+/// A pile nobody plays from directly: just a count, that opens into a
+/// [`PileViewer`] grid when clicked — for the owner's own private piles, or
+/// always for the public Purgatórium.
 #[component]
-fn Pile(label: &'static str, pile: PileView, revealed: bool) -> Element {
-    let title = if !revealed {
-        "Hidden".to_string()
-    } else if pile.names.is_empty() {
-        "Empty".to_string()
+fn Pile(owner: PlayerId, kind: PileKind, label: &'static str, pile: PileView, revealed: bool) -> Element {
+    let table = use_context::<Table>();
+    let open = *table.pile_open.read() == Some((owner, kind));
+    let class = if revealed {
+        "pile-counter revealed"
     } else {
-        pile.names.join("\n")
+        "pile-counter"
     };
     rsx! {
-        span { class: "pile-counter", title: "{title}", "{label} " strong { "{pile.count}" } }
+        span {
+            class,
+            title: if revealed { "Click to open" } else { "Hidden" },
+            onclick: move |_| {
+                if revealed {
+                    table.toggle_pile(owner, kind);
+                }
+            },
+            "{label} " strong { "{pile.count()}" }
+        }
+        if open {
+            PileViewer { owner, label, pile }
+        }
+    }
+}
+
+/// A dimmed, scrollable grid of everything in one pile. Each tile shows a
+/// ×N badge for extra copies, and opens the same full-screen zoom as a
+/// field/hand card when clicked.
+#[component]
+fn PileViewer(owner: PlayerId, label: &'static str, pile: PileView) -> Element {
+    let table = use_context::<Table>();
+    rsx! {
+        div {
+            class: "pile-viewer-backdrop",
+            onclick: move |_| table.close_pile(),
+            div { class: "pile-viewer", onclick: move |event| event.stop_propagation(),
+                div { class: "pile-viewer-head",
+                    h2 { "{label} · {pile.count()}" }
+                    button {
+                        class: "dock-close inspector-close",
+                        aria_label: "Close",
+                        onclick: move |_| table.close_pile(),
+                        "×"
+                    }
+                }
+                if pile.entries.is_empty() {
+                    p { class: "pile-viewer-empty", "Empty." }
+                } else {
+                    div { class: "pile-grid",
+                        for entry in pile.entries.clone() {
+                            PileTile { key: "{entry.item.id()}", owner, entry }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One hero or card inside a [`PileViewer`]'s grid.
+#[component]
+fn PileTile(owner: PlayerId, entry: PileEntry) -> Element {
+    let table = use_context::<Table>();
+    rsx! {
+        article {
+            class: "pile-tile",
+            onclick: move |_| match &entry.item {
+                PileItem::Hero(hero) => table.inspect(owner, hero.id),
+                PileItem::Card(card) => table.inspect_card(owner, card.clone()),
+            },
+            if entry.count > 1 {
+                span { class: "pile-tile-count", "×{entry.count}" }
+            }
+            match &entry.item {
+                PileItem::Hero(hero) => rsx! {
+                    img {
+                        class: "pile-tile-portrait",
+                        src: "{portrait_uri(owner, hero.id)}",
+                        alt: "",
+                        draggable: "false",
+                    }
+                    strong { class: "pile-tile-name", "{hero.name}" }
+                },
+                PileItem::Card(card) => {
+                    let symbol = match card.kind {
+                        MixedCardKind::Ability { .. } => "✧",
+                        MixedCardKind::Item { .. } => "◇",
+                        MixedCardKind::Equipment { .. } => "⚔",
+                    };
+                    rsx! {
+                        span { class: "pile-tile-symbol", "{symbol}" }
+                        strong { class: "pile-tile-name", "{card.name}" }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2391,6 +2598,49 @@ fn HeroInspector(hero: HeroView) -> Element {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// A full-screen, read-only zoom on one mixed card — reached by clicking a
+/// tile in a [`PileViewer`].
+#[component]
+fn CardInspector(card: CardView) -> Element {
+    let table = use_context::<Table>();
+    let (kind, cost, accent) = match &card.card.kind {
+        MixedCardKind::Ability { genome_cost, .. } => ("ABILITY", format!("{genome_cost} GEN"), "ability"),
+        MixedCardKind::Item { .. } => ("ITEM", "FREE".to_string(), "item"),
+        MixedCardKind::Equipment { .. } => ("EQUIPMENT", "ATTACH".to_string(), "equipment"),
+    };
+    let card_class = format!("inspector-card {accent}-card");
+
+    rsx! {
+        div {
+            class: "inspector-backdrop",
+            onclick: move |_| table.close_card_inspect(),
+            div { class: "inspector inspector-card-only", onclick: move |event| event.stop_propagation(),
+                article { class: "{card_class}",
+                    div { class: "inspector-card-topline",
+                        span { "C-{card.card.catalog_id}" }
+                        span { "{cost}" }
+                    }
+                    h2 { "{card.card.name}" }
+                    span { class: "inspector-card-kind", "{kind}" }
+                    if let Some(owners) = card.owners.clone() {
+                        p { class: "inspector-card-passive", "{owners}" }
+                    }
+                    if !card.card.text.is_empty() {
+                        p { class: "inspector-card-passive", "{card.card.text}" }
+                    }
+                    p { class: "inspector-card-passive", "{card.effect}" }
+                }
+                button {
+                    class: "dock-close inspector-close",
+                    aria_label: "Close",
+                    onclick: move |_| table.close_card_inspect(),
+                    "×"
                 }
             }
         }
