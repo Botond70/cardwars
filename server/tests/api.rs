@@ -4,7 +4,11 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use gemknight_api::{AuthResponse, DeckList, ErrorBody, MatchRecorded, MatchReport, SavedDeck, UserProfile};
+use gemknight::game::Move;
+use gemknight_api::{
+    AuthResponse, DeckList, ErrorBody, MatchInfo, MatchRecorded, MatchReport, MatchStatus, MatchUpdate,
+    SavedDeck, SeatMove, UserProfile,
+};
 use gemknight_server::{AppState, Rules, open_memory_db, router};
 use http_body_util::BodyExt;
 use serde::Serialize;
@@ -202,16 +206,29 @@ async fn custom_decks_are_private_and_checked() {
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
+fn fake_deck(name: &str) -> DeckList {
+    DeckList {
+        name: name.into(),
+        commander: 1,
+        hero_ids: vec![1, 2, 3, 4, 5],
+        special_hero_ids: vec![],
+        card_ids: vec![],
+    }
+}
+
 #[tokio::test]
 async fn match_results_need_both_players_and_update_records() {
     let app = app();
     let alice = register(&app, "alice").await;
     let bob = register(&app, "bob").await;
-    let report = |tokens: [String; 2], winner| MatchReport {
+    let report = |tokens: [String; 2], winner| MatchReport::<Move> {
         tokens,
         winner,
         decks: ["Lovagrend".into(), "Lidércek".into()],
         turns: 12,
+        seed: 42,
+        full_decks: [fake_deck("Lovagrend"), fake_deck("Lidércek")],
+        moves: vec![],
     };
 
     let (status, _) = call(&app, "POST", "/api/matches", None, Some(report([alice.token.clone(), "forged".into()], 0))).await;
@@ -227,4 +244,44 @@ async fn match_results_need_both_players_and_update_records() {
 
     let (_, body) = call(&app, "GET", "/api/me", Some(&bob.token), NO_BODY).await;
     assert_eq!(parse::<UserProfile>(&body).wins, 1);
+}
+
+#[tokio::test]
+async fn hot_seat_matches_become_watchable_demos() {
+    let app = app();
+    let alice = register(&app, "alice").await;
+    let bob = register(&app, "bob").await;
+    let moves = vec![
+        SeatMove { seat: 0, mv: Move::Advance },
+        SeatMove { seat: 0, mv: Move::Advance },
+        SeatMove { seat: 1, mv: Move::Advance },
+    ];
+    let report = MatchReport::<Move> {
+        tokens: [alice.token.clone(), bob.token.clone()],
+        winner: 0,
+        decks: ["Lovagrend".into(), "Lidércek".into()],
+        turns: 3,
+        seed: 1234,
+        full_decks: [fake_deck("Lovagrend"), fake_deck("Lidércek")],
+        moves: moves.clone(),
+    };
+    let (status, body) = call(&app, "POST", "/api/matches", None, Some(report)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let recorded: MatchRecorded = parse(&body);
+
+    let (status, body) = call(&app, "GET", "/api/demos", Some(&alice.token), NO_BODY).await;
+    assert_eq!(status, StatusCode::OK);
+    let demos: Vec<MatchInfo> = parse(&body);
+    assert_eq!(demos.len(), 1);
+    assert_eq!(demos[0].id, recorded.demo_id);
+    assert_eq!(demos[0].status, MatchStatus::Finished);
+    assert_eq!(demos[0].winner, Some(0));
+    assert_eq!(demos[0].seed, 1234);
+
+    let path = format!("/api/games/{}?since=0", recorded.demo_id);
+    let (status, body) = call(&app, "GET", &path, Some(&bob.token), NO_BODY).await;
+    assert_eq!(status, StatusCode::OK, "bob is seat 1 of his own reported match");
+    let update: MatchUpdate<Move> = parse(&body);
+    assert_eq!(update.total, moves.len());
+    assert_eq!(update.moves, moves);
 }

@@ -49,6 +49,18 @@ impl Client {
             .await
     }
 
+    pub async fn report_match(&self, report: &MatchReport<Move>) -> Result<MatchRecorded, String> {
+        self.json(self.http.post(self.url("/api/matches")).json(report))
+            .await
+    }
+
+    /// Finished matches the account played, hot-seat or online, newest
+    /// first: the demo library.
+    pub async fn demos(&self, token: &str) -> Result<Vec<MatchInfo>, String> {
+        self.json(self.http.get(self.url("/api/demos")).bearer_auth(token))
+            .await
+    }
+
     pub async fn login(&self, credentials: &Credentials) -> Result<AuthResponse, String> {
         self.json(self.http.post(self.url("/api/login")).json(credentials))
             .await
@@ -62,11 +74,6 @@ impl Client {
 
     pub async fn decks(&self, token: &str) -> Result<Vec<SavedDeck>, String> {
         self.json(self.http.get(self.url("/api/decks")).bearer_auth(token))
-            .await
-    }
-
-    pub async fn report_match(&self, report: &MatchReport) -> Result<MatchRecorded, String> {
-        self.json(self.http.post(self.url("/api/matches")).json(report))
             .await
     }
 

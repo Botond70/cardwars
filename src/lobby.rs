@@ -5,6 +5,7 @@
 
 use dioxus::prelude::*;
 use gemknight::game::DeckList;
+use rand::Rng;
 use gemknight_api::{
     AuthResponse, Credentials, DeckId, MatchId, MatchInfo, MatchStatus, OpenMatch, SavedDeck,
     UserProfile, validate_password, validate_username,
@@ -123,7 +124,8 @@ pub struct MatchSetup {
     pub decks: [DeckList; 2],
     /// Session tokens of logged-in seats; both are needed to record the result.
     pub tokens: [Option<String>; 2],
-    /// Fixed for online matches so both tables deal the same cards.
+    /// Pinned so the game can be dealt identically again: by both tables of
+    /// an online match, or by a demo viewer replaying a hot-seat one.
     pub seed: Option<u64>,
     /// Set when this computer plays one seat of an online match.
     pub online: Option<OnlineMatch>,
@@ -136,6 +138,14 @@ pub struct OnlineMatch {
     /// The seat this computer plays.
     pub seat: usize,
     pub token: String,
+}
+
+/// Where the demo library should take the viewer: straight to one match, or
+/// to the list of a logged-in seat's finished matches to pick from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DemoNav {
+    List(String),
+    Viewer(String, MatchId),
 }
 
 impl MatchSetup {
@@ -191,7 +201,9 @@ fn match_setup(seats: &[Seat; 2], presets: &[DeckList]) -> Result<MatchSetup, St
         names: names.try_into().expect("two seats"),
         decks: decks.try_into().expect("two seats"),
         tokens: [seats[0].token(), seats[1].token()],
-        seed: None,
+        // Pinned (not just left to the engine's own entropy) so the game
+        // can be replayed later as a demo from its move log.
+        seed: Some(rand::rng().random()),
         online: None,
     })
 }
@@ -311,6 +323,7 @@ fn SeatPanel(
     allow_guest: bool,
 ) -> Element {
     let client = use_context::<Client>();
+    let mut demo_nav = use_context::<Signal<Option<DemoNav>>>();
     let mut username = use_signal(String::new);
     let mut password = use_signal(String::new);
     let mut passkey = use_signal(String::new);
@@ -429,6 +442,13 @@ fn SeatPanel(
                                 for (choice, label) in options {
                                     option { value: "{choice.key()}", selected: choice.key() == selected, "{label}" }
                                 }
+                            }
+                        }
+                        if let Some(token) = seat.token() {
+                            button {
+                                class: "seat-button seat-secondary",
+                                onclick: move |_| demo_nav.set(Some(DemoNav::List(token.clone()))),
+                                "MY DEMOS"
                             }
                         }
                         button { class: "seat-button seat-secondary", onclick: leave, "LOG OUT" }

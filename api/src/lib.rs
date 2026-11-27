@@ -70,9 +70,12 @@ pub struct SavedDeck {
 }
 
 /// Body of `POST /api/matches`: a finished hot-seat game. Both players'
-/// session tokens are required, so neither can record a result alone.
+/// session tokens are required, so neither can record a result alone. The
+/// move log (plus the seed and full decks it was dealt with) lets the match
+/// be watched back later as a demo, the same way an online match already
+/// can be.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MatchReport {
+pub struct MatchReport<M> {
     /// Session tokens of seat 1 and seat 2.
     pub tokens: [String; 2],
     /// Winning seat (0 or 1).
@@ -80,12 +83,19 @@ pub struct MatchReport {
     /// Names of the decks each seat played.
     pub decks: [String; 2],
     pub turns: u32,
+    /// Dealt the game that was actually played; needed to replay it.
+    pub seed: u64,
+    pub full_decks: [DeckList; 2],
+    pub moves: Vec<SeatMove<M>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchRecorded {
     pub id: i64,
     pub players: [UserProfile; 2],
+    /// The `games` row this match was also stored as, watchable with the
+    /// same `GET /api/games/{id}` a live match uses.
+    pub demo_id: MatchId,
 }
 
 // ---------------------------------------------------------------------------

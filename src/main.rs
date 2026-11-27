@@ -14,12 +14,13 @@ use gemknight::game::{
 use gemknight::game::{Move, data_fingerprint, decks_from_yaml};
 use gemknight::hero_abilities::Trigger;
 use gemknight::portraits::portrait_uri;
-use gemknight_api::{MatchInfo, MatchReport, MatchStatus};
+use gemknight_api::{MatchId, MatchInfo, MatchReport, MatchStatus, MatchUpdate, SeatMove};
+use rand::Rng;
 
 mod lobby;
 mod online;
 
-use lobby::{Lobby, LobbyMode, MatchSetup, OnlineMatch, Seat};
+use lobby::{DemoNav, Lobby, LobbyMode, MatchSetup, OnlineMatch, Seat};
 use online::Client;
 
 const CSS: &str = include_str!("style.css");
@@ -352,29 +353,20 @@ struct Table {
     applied: Signal<usize>,
     /// A move is on its way to the server; further input waits for it.
     sending: Signal<bool>,
+    /// Hot-seat: every move applied so far, for the match report (online
+    /// matches are logged by the server instead).
+    move_log: Signal<Vec<SeatMove<Move>>>,
 }
 
 impl Table {
     /// Performs an action for whoever has to act (the defender while an
     /// attack waits for a response).
-    fn act(mut self, action: Action) {
+    fn act(self, action: Action) {
         if self.online.peek().is_some() {
             self.submit(Move::Act { action });
             return;
         }
-        let (player, turn_before) = {
-            let game = self.game.peek();
-            (game.acting_player(), game.turn())
-        };
-        let result = self.game.write().perform(player, action);
-        match result {
-            Ok(()) => {
-                self.held.set(None);
-                self.message.set(None);
-            }
-            Err(err) => self.message.set(Some(error_text(&err))),
-        }
-        self.hide_hand_on_new_turn(turn_before);
+        self.perform_locally(Move::Act { action });
     }
 
     fn advance(mut self) {
@@ -383,9 +375,26 @@ impl Table {
             self.submit(Move::Advance);
             return;
         }
-        let turn_before = self.game.peek().turn();
-        let result = self.game.write().advance_phase();
-        self.message.set(result.err().map(|err| error_text(&err)));
+        self.perform_locally(Move::Advance);
+    }
+
+    /// Hot-seat: applies a move to the local game (the same way `submit`
+    /// does for an online one) and appends it to the match's move log, so
+    /// the game can be watched back later as a demo.
+    fn perform_locally(mut self, mv: Move) {
+        let (player, turn_before) = {
+            let game = self.game.peek();
+            (game.acting_player(), game.turn())
+        };
+        let result = self.game.write().apply_move(player, mv);
+        match result {
+            Ok(()) => {
+                self.move_log.write().push(SeatMove { seat: player, mv });
+                self.held.set(None);
+                self.message.set(None);
+            }
+            Err(err) => self.message.set(Some(error_text(&err))),
+        }
         self.hide_hand_on_new_turn(turn_before);
     }
 
@@ -450,6 +459,11 @@ impl Table {
     /// Throws away the current game and deals a fresh one with the same
     /// players and decks.
     fn restart(mut self) {
+        if self.online.peek().is_none() {
+            // A fresh deal needs a fresh seed, or "restart" would replay
+            // the exact same cards every time.
+            self.setup.write().seed = Some(rand::rng().random());
+        }
         match new_game(&self.setup.peek()) {
             Ok(game) => self.game.set(game),
             Err(problem) => {
@@ -457,6 +471,7 @@ impl Table {
                 return;
             }
         }
+        self.move_log.write().clear();
         self.reported.set(false);
         self.report_status.set(None);
         self.held.set(None);
@@ -579,6 +594,7 @@ impl Table {
 #[component]
 fn App() -> Element {
     use_context_provider(Client::from_env);
+    let mut demo_nav = use_context_provider(|| Signal::new(None::<DemoNav>));
     let presets = use_hook(|| {
         decks_from_yaml(&read_data("decks.yaml")).expect("bundled decks.yaml should be valid")
     });
@@ -598,7 +614,9 @@ fn App() -> Element {
     rsx! {
         document::Title { "Gemknight" }
         style { {CSS} }
-        if let Some(setup) = current() {
+        if let Some(nav) = demo_nav() {
+            DemoScreen { nav, on_close: move |_| demo_nav.set(None) }
+        } else if let Some(setup) = current() {
             GameScreen {
                 key: "{match_number}",
                 setup,
@@ -733,6 +751,7 @@ fn GameScreen(
     let game = use_signal(|| new_game(&setup).expect("the lobby checked this setup"));
     let names = use_context_provider(|| PlayerNames(setup.names.clone()));
     let client = use_context::<Client>();
+    let mut demo_nav = use_context::<Signal<Option<DemoNav>>>();
     let online = setup.online.clone();
     // The seat this computer plays online; `None` in hot-seat.
     let viewer = online.as_ref().map(|online| online.seat);
@@ -753,9 +772,12 @@ fn GameScreen(
     let client_signal = use_signal(|| client.clone());
     let applied = use_signal(|| 0usize);
     let sending = use_signal(|| false);
+    let move_log = use_signal(Vec::new);
     // Online: the server's view of the match (for forfeits) and sync trouble.
     let mut match_info = use_signal(|| None::<MatchInfo>);
     let mut sync_problem = use_signal(|| None::<String>);
+    // The finished match's demo, once it's known to be watchable.
+    let mut demo_ready = use_signal(|| None::<(String, MatchId)>);
     let table = use_context_provider(|| Table {
         game,
         setup: setup_signal,
@@ -773,6 +795,7 @@ fn GameScreen(
         client: client_signal,
         applied,
         sending,
+        move_log,
     });
 
     // Online: follow the match's move log. Moves this computer sent are
@@ -807,6 +830,7 @@ fn GameScreen(
                     let finished = update.info.status == MatchStatus::Finished;
                     match_info.set(Some(update.info));
                     if finished && *applied.peek() >= update.total {
+                        demo_ready.set(Some((online.token.clone(), online.id)));
                         return;
                     }
                 }
@@ -865,10 +889,13 @@ fn GameScreen(
             return;
         };
         let report = MatchReport {
-            tokens: [first, second],
+            tokens: [first.clone(), second],
             winner,
             decks: [setup.decks[0].name.clone(), setup.decks[1].name.clone()],
             turns,
+            seed: setup.seed.expect("hot-seat games always deal with a seed"),
+            full_decks: setup.decks.clone(),
+            moves: table.move_log.peek().clone(),
         };
         let client = report_client.clone();
         report_status.set(Some("Saving result…".into()));
@@ -886,6 +913,7 @@ fn GameScreen(
                         "Result saved · {} {}–{} · {} {}–{}",
                         a.username, a.wins, a.losses, b.username, b.wins, b.losses
                     )));
+                    demo_ready.set(Some((first, recorded.demo_id)));
                 }
                 Err(problem) => {
                     report_status.set(Some(format!("Couldn't save the result: {problem}")))
@@ -893,6 +921,13 @@ fn GameScreen(
             }
         });
     });
+
+    // Wraps `table.restart()` to also drop the previous game's stale replay
+    // link, so a quick rematch can't offer the wrong demo.
+    let restart_table = move || {
+        demo_ready.set(None);
+        table.restart();
+    };
 
     let snapshot = game.read();
     let active_player = snapshot.active_player();
@@ -1084,6 +1119,13 @@ fn GameScreen(
                         if let Some(status) = report_status() {
                             span { class: "report-note", "{status}" }
                         }
+                        if let Some((token, id)) = demo_ready() {
+                            button {
+                                class: "advance-button",
+                                onclick: move |_| demo_nav.set(Some(DemoNav::Viewer(token.clone(), id))),
+                                "WATCH REPLAY ›"
+                            }
+                        }
                     } else if idle && my_move {
                         span { class: "auto-advance-note", "NO ACTIONS · SKIPPING" }
                     }
@@ -1109,10 +1151,11 @@ fn GameScreen(
                                 onclick: {
                                     let online_match = online_match.clone();
                                     let client = client.clone();
+                                    let mut restart_table = restart_table.clone();
                                     move |_| {
                                         confirm.set(None);
                                         match question {
-                                            Confirm::Restart => table.restart(),
+                                            Confirm::Restart => restart_table(),
                                             Confirm::Leave => on_leave.call(None),
                                             Confirm::Forfeit => {
                                                 let Some(online) = online_match.clone() else { return };
@@ -1144,8 +1187,11 @@ fn GameScreen(
                                 button {
                                     class: "restart-button",
                                     title: "Start a new game with the same players and decks",
-                                    onclick: move |_| {
-                                        if game_over { table.restart() } else { confirm.set(Some(Confirm::Restart)) }
+                                    onclick: {
+                                        let mut restart_table = restart_table.clone();
+                                        move |_| {
+                                            if game_over { restart_table() } else { confirm.set(Some(Confirm::Restart)) }
+                                        }
                                     },
                                     if game_over { "↻ REMATCH" } else { "↻ RESTART" }
                                 }
@@ -1359,6 +1405,322 @@ fn new_game(setup: &MatchSetup) -> Result<Game, String> {
     game.load_hero_abilities_str(&read_data("abilities.yaml"))
         .map_err(|error| format!("Hero abilities failed to load: {error}"))?;
     Ok(game)
+}
+
+// ---------------------------------------------------------------------------
+// Demo viewer
+// ---------------------------------------------------------------------------
+
+/// Auto-play speeds offered in the demo viewer: (milliseconds per move, label).
+const DEMO_SPEEDS: [(u64, &str); 4] = [(1500, "0.5×"), (700, "1×"), (350, "2×"), (150, "4×")];
+
+/// Hosts either the demo list or, once one is picked, its viewer.
+#[component]
+fn DemoScreen(nav: DemoNav, on_close: EventHandler<()>) -> Element {
+    let token = match &nav {
+        DemoNav::List(token) | DemoNav::Viewer(token, _) => token.clone(),
+    };
+    let mut selected = use_signal(|| match nav {
+        DemoNav::Viewer(_, id) => Some(id),
+        DemoNav::List(_) => None,
+    });
+
+    rsx! {
+        main { class: "page-shell",
+            TopBar { div { class: "topbar-spacer" } }
+            if let Some(id) = selected() {
+                DemoViewer {
+                    key: "{id}",
+                    token: token.clone(),
+                    id,
+                    on_back: move |_| selected.set(None),
+                }
+            } else {
+                DemoList {
+                    token: token.clone(),
+                    on_open: move |id| selected.set(Some(id)),
+                    on_close,
+                }
+            }
+        }
+    }
+}
+
+/// A logged-in seat's finished matches, newest first; click one to watch it.
+#[component]
+fn DemoList(token: String, on_open: EventHandler<MatchId>, on_close: EventHandler<()>) -> Element {
+    let client = use_context::<Client>();
+    let mut demos = use_signal(|| None::<Result<Vec<MatchInfo>, String>>);
+    use_future(move || {
+        let client = client.clone();
+        let token = token.clone();
+        async move {
+            demos.set(Some(client.demos(&token).await));
+        }
+    });
+
+    rsx! {
+        section { class: "lobby",
+            div { class: "lobby-intro",
+                h1 { "DEMOS" }
+                p { "Finished matches you played, hot-seat or online." }
+            }
+            button { class: "seat-button seat-secondary", onclick: move |_| on_close.call(()), "‹ CLOSE" }
+            match demos() {
+                None => rsx! { p { class: "lobby-note", "Loading…" } },
+                Some(Err(problem)) => rsx! { p { class: "lobby-error", "{problem}" } },
+                Some(Ok(list)) if list.is_empty() => rsx! {
+                    p { class: "lobby-note", "No finished matches yet." }
+                },
+                Some(Ok(list)) => rsx! {
+                    div { class: "demo-list",
+                        for info in list {
+                            {
+                                let id = info.id;
+                                let opponent = info.players[1 - info.your_seat].clone().unwrap_or_else(|| "?".into());
+                                let you = info.players[info.your_seat].clone().unwrap_or_else(|| "?".into());
+                                let outcome = match info.winner {
+                                    Some(seat) if seat == info.your_seat => "WON",
+                                    Some(_) => "LOST",
+                                    None => "FORFEIT",
+                                };
+                                rsx! {
+                                    button {
+                                        key: "{id}",
+                                        class: "demo-list-row",
+                                        onclick: move |_| on_open.call(id),
+                                        span { "{you} vs {opponent}" }
+                                        span { class: "demo-list-outcome", "{outcome}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
+/// Fetches one match's full move log, then hands it to [`DemoPlayer`].
+#[component]
+fn DemoViewer(token: String, id: MatchId, on_back: EventHandler<()>) -> Element {
+    let client = use_context::<Client>();
+    let mut loaded = use_signal(|| None::<Result<MatchUpdate<Move>, String>>);
+    use_future(move || {
+        let client = client.clone();
+        let token = token.clone();
+        async move {
+            loaded.set(Some(client.match_update(&token, id, 0).await));
+        }
+    });
+
+    match loaded() {
+        None => rsx! { p { class: "lobby-note", "Loading…" } },
+        Some(Err(problem)) => rsx! {
+            p { class: "lobby-error", "{problem}" }
+            button { class: "seat-button seat-secondary", onclick: move |_| on_back.call(()), "‹ BACK" }
+        },
+        Some(Ok(update)) => rsx! { DemoPlayer { update, on_back } },
+    }
+}
+
+/// Replays a match's move log against a freshly dealt game, with transport
+/// controls: play/pause, step, speed, and a scrubber.
+#[component]
+fn DemoPlayer(update: MatchUpdate<Move>, on_back: EventHandler<()>) -> Element {
+    let info = update.info;
+    let moves = update.moves;
+    let total = moves.len();
+    let Some(decks) = info.decks[0].clone().zip(info.decks[1].clone()) else {
+        return rsx! {
+            p { class: "lobby-error", "This match never started; nothing to replay." }
+            button { class: "seat-button seat-secondary", onclick: move |_| on_back.call(()), "‹ BACK" }
+        };
+    };
+    let names = [
+        info.players[0].clone().unwrap_or_else(|| "?".into()),
+        info.players[1].clone().unwrap_or_else(|| "?".into()),
+    ];
+    let seed = info.seed;
+    let moves_for_replay = moves.clone();
+    let mut step = use_signal(|| 0usize);
+    let mut playing = use_signal(|| false);
+    let mut speed_ms = use_signal(|| 700u64);
+
+    // Recomputed from scratch whenever `step` changes: simpler than
+    // incremental undo, and cheap enough for a turn-based card game.
+    let game = {
+        let config = GameConfig {
+            seed: Some(seed),
+            ..GameConfig::default()
+        };
+        let mut game = Game::from_decks(&read_data("cards.yaml"), [decks.0.clone(), decks.1.clone()], config)
+            .expect("a stored demo's decks should still build");
+        let _ = game.load_hero_abilities_str(&read_data("abilities.yaml"));
+        for entry in moves_for_replay.iter().take(step()) {
+            let _ = game.apply_move(entry.seat, entry.mv);
+        }
+        game
+    };
+
+    // Auto-play: advance one step after a speed-dependent delay, as long as
+    // playback hasn't been paused or run off the end in the meantime.
+    use_effect(move || {
+        if !playing() {
+            return;
+        }
+        if step() >= total {
+            playing.set(false);
+            return;
+        }
+        let delay = speed_ms();
+        spawn(async move {
+            sleep(Duration::from_millis(delay)).await;
+            if *playing.peek() && *step.peek() < total {
+                step += 1;
+            }
+        });
+    });
+
+    let ctx = ViewCtx::new(&game, None);
+    let view0 = player_view(&game, 0, &ctx);
+    let view1 = player_view(&game, 1, &ctx);
+    let phase_text = format!("{:?}", game.phase());
+    let turn = game.turn();
+
+    rsx! {
+        div { class: "demo-viewer",
+            div { class: "demo-controls",
+                button { class: "seat-button seat-secondary", onclick: move |_| on_back.call(()), "‹ BACK" }
+                button {
+                    class: "advance-button",
+                    disabled: step() == 0,
+                    onclick: move |_| {
+                        playing.set(false);
+                        step.set(step().saturating_sub(1));
+                    },
+                    "⏮ STEP"
+                }
+                button {
+                    class: "advance-button",
+                    disabled: total == 0,
+                    onclick: move |_| playing.set(!playing()),
+                    if playing() { "⏸ PAUSE" } else { "▶ PLAY" }
+                }
+                button {
+                    class: "advance-button",
+                    disabled: step() >= total,
+                    onclick: move |_| {
+                        playing.set(false);
+                        step.set((step() + 1).min(total));
+                    },
+                    "STEP ⏭"
+                }
+                select {
+                    class: "demo-speed",
+                    onchange: move |event| {
+                        if let Ok(ms) = event.value().parse() {
+                            speed_ms.set(ms);
+                        }
+                    },
+                    for (ms, label) in DEMO_SPEEDS {
+                        option { value: "{ms}", selected: ms == speed_ms(), "{label}" }
+                    }
+                }
+                input {
+                    class: "demo-scrub",
+                    r#type: "range",
+                    min: "0",
+                    max: "{total}",
+                    value: "{step}",
+                    oninput: move |event| {
+                        playing.set(false);
+                        if let Ok(value) = event.value().parse() {
+                            step.set(value);
+                        }
+                    },
+                }
+                span { class: "demo-step-count", "MOVE {step()} / {total} · TURN {turn} · {phase_text}" }
+            }
+            div { class: "demo-board",
+                DemoSide { name: names[0].clone(), view: view0 }
+                DemoSide { name: names[1].clone(), view: view1 }
+            }
+            div { class: "demo-log",
+                for (index, entry) in moves.iter().enumerate() {
+                    button {
+                        key: "{index}",
+                        class: if index < step() { "demo-move done" } else { "demo-move" },
+                        onclick: move |_| {
+                            playing.set(false);
+                            step.set(index + 1);
+                        },
+                        "{index + 1}. {names[entry.seat.min(1)]}: {entry.mv:?}"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One side of the demo board: supply, frontline, support and hand/pile
+/// counts. Read-only — no held state, no click-to-act.
+#[component]
+fn DemoSide(name: String, view: PlayerView) -> Element {
+    rsx! {
+        div { class: "demo-side",
+            h3 { "{name}" }
+            p { class: "demo-supply", "SUPPLY {view.supply}" }
+            div { class: "demo-zone",
+                span { class: "demo-zone-label", "FRONTLINE" }
+                div { class: "demo-zone-row",
+                    for slot in &view.frontline {
+                        match slot {
+                            Some(hero) => rsx! { DemoHero { hero: hero.clone() } },
+                            None => rsx! { span { class: "demo-empty-slot", "—" } },
+                        }
+                    }
+                }
+            }
+            if !view.support.is_empty() {
+                div { class: "demo-zone",
+                    span { class: "demo-zone-label", "SUPPORT" }
+                    div { class: "demo-zone-row",
+                        for hero in &view.support {
+                            DemoHero { hero: hero.clone() }
+                        }
+                    }
+                }
+            }
+            if let Some(commander) = &view.commander {
+                div { class: "demo-zone",
+                    span { class: "demo-zone-label", "COMMANDER (WAITING)" }
+                    DemoHero { hero: commander.clone() }
+                }
+            }
+            p { class: "demo-counts",
+                "Hand {view.hand.len()} · Hero hand {view.hero_hand.len()} · "
+                "Hero deck {view.hero_deck.count()} · Mixed deck {view.mixed_deck.count()} · "
+                "Specials {view.specials.count()} · Purgatórium {view.purgatory.count()}"
+            }
+        }
+    }
+}
+
+#[component]
+fn DemoHero(hero: HeroView) -> Element {
+    let status = match hero.status {
+        Some(HeroStatus::Down) | Some(HeroStatus::DownUntilPreparation) => " · DOWN",
+        Some(HeroStatus::Purged) => " · PURGED",
+        _ => "",
+    };
+    rsx! {
+        div { class: "demo-hero",
+            span { class: "demo-hero-name", "{hero.definition.name}{status}" }
+            span { class: "demo-hero-stats", "{hero.attack}/{hero.defense}" }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

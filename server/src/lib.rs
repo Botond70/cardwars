@@ -12,7 +12,7 @@
 //! | GET    | `/api/decks`       | 🔒 | → `[SavedDeck]`                      |
 //! | POST   | `/api/decks`       | 🔒 | `DeckList` → 201 `SavedDeck`         |
 //! | DELETE | `/api/decks/{id}`  | 🔒 | → 204                                |
-//! | POST   | `/api/matches`     |    | `MatchReport` → 201 `MatchRecorded`  |
+//! | POST   | `/api/matches`     |    | `MatchReport<Move>` → 201 `MatchRecorded` |
 //!
 //! Online matches (all 🔒; see [`games`] and `gemknight_api`):
 //!
@@ -20,12 +20,17 @@
 //! |--------|----------------------------|-----------------------------------------|
 //! | GET    | `/api/games/open`          | → `[OpenMatch]`                         |
 //! | GET    | `/api/games/mine`          | → `[MatchInfo]` (unfinished)            |
+//! | GET    | `/api/demos`               | → `[MatchInfo]` (finished, newest first) |
 //! | POST   | `/api/games`               | `DeckChoiceBody` → 201 `MatchInfo`      |
 //! | POST   | `/api/games/{id}/join`     | `DeckChoiceBody` → `MatchInfo`          |
 //! | GET    | `/api/games/{id}?since=n`  | → `MatchUpdate<Move>`                   |
 //! | POST   | `/api/games/{id}/moves`    | `MovePost<Move>` → `MoveAccepted`       |
 //! | POST   | `/api/games/{id}/forfeit`  | → `MatchInfo`                           |
 //! | DELETE | `/api/games/{id}`          | → 204 (host, before anyone joins)       |
+//!
+//! Every finished match — hot-seat or online — ends up as a `games` row
+//! with a full `game_moves` log, so `/api/demos` and `/api/games/{id}` work
+//! the same way for both: that's what the demo viewer plays back.
 //!
 //! Passwords are stored as argon2id hashes; session tokens are random and
 //! only their SHA-256 hash is stored.
@@ -46,7 +51,7 @@ use gemknight_api::{
     AuthResponse, Credentials, DeckId, DeckList, ErrorBody, MatchRecorded, MatchReport, SavedDeck,
     UserId, UserProfile, validate_deck_shape, validate_password, validate_username,
 };
-use gemknight::game::{Game, GameConfig, data_fingerprint};
+use gemknight::game::{Game, GameConfig, Move, data_fingerprint};
 use gemknight::hero_abilities;
 use gemknight_api::MatchId;
 use rand::Rng;
@@ -462,6 +467,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/games", post(games::create))
         .route("/api/games/open", get(games::list_open))
         .route("/api/games/mine", get(games::mine))
+        .route("/api/demos", get(games::demos))
         .route("/api/games/{id}", get(games::update).delete(games::cancel))
         .route("/api/games/{id}/join", post(games::join))
         .route("/api/games/{id}/moves", post(games::post_move))
@@ -616,7 +622,7 @@ async fn delete_deck(
 
 async fn report_match(
     State(state): State<AppState>,
-    Json(report): Json<MatchReport>,
+    Json(report): Json<MatchReport<Move>>,
 ) -> ApiResult<(StatusCode, Json<MatchRecorded>)> {
     if report.winner > 1 {
         return Err(ApiError::bad_request("The winner must be seat 0 or 1."));
@@ -644,9 +650,43 @@ async fn report_match(
         ],
     )?;
     let id = conn.last_insert_rowid();
+    let demo_id = store_demo(&conn, players, &report)?;
     let recorded = MatchRecorded {
         id,
         players: [profile(&conn, players[0])?, profile(&conn, players[1])?],
+        demo_id,
     };
     Ok((StatusCode::CREATED, Json(recorded)))
+}
+
+/// Stores a finished hot-seat game as a `games` row (status already
+/// `finished`) with its full move log, so it can be watched back exactly
+/// like a finished online match, through the same `games` endpoints.
+fn store_demo(conn: &Connection, players: [UserId; 2], report: &MatchReport<Move>) -> ApiResult<MatchId> {
+    let host_deck = serde_json::to_string(&report.full_decks[0]).map_err(ApiError::internal)?;
+    let guest_deck = serde_json::to_string(&report.full_decks[1]).map_err(ApiError::internal)?;
+    let when = now();
+    conn.execute(
+        "INSERT INTO games
+             (host_id, guest_id, status, seed, host_deck, guest_deck, winner_seat, forfeit, created_at, updated_at)
+         VALUES (?1, ?2, 'finished', ?3, ?4, ?5, ?6, 0, ?7, ?7)",
+        params![
+            players[0],
+            players[1],
+            report.seed as i64,
+            host_deck,
+            guest_deck,
+            report.winner as i64,
+            when,
+        ],
+    )?;
+    let id = conn.last_insert_rowid();
+    for (index, entry) in report.moves.iter().enumerate() {
+        let data = serde_json::to_string(&entry.mv).map_err(ApiError::internal)?;
+        conn.execute(
+            "INSERT INTO game_moves (game_id, idx, seat, data) VALUES (?1, ?2, ?3, ?4)",
+            params![id, index as i64, entry.seat as i64, data],
+        )?;
+    }
+    Ok(id)
 }

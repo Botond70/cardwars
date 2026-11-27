@@ -258,6 +258,32 @@ pub(crate) async fn mine(
     Ok(Json(matches))
 }
 
+/// Finished matches to list on `/api/demos`: watched the same way whether
+/// they were played online or reported from a hot-seat table.
+const DEMO_LIST_LIMIT: usize = 100;
+
+/// `GET /api/demos`: the caller's finished matches, newest first.
+pub(crate) async fn demos(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> ApiResult<Json<Vec<MatchInfo>>> {
+    let conn = state.db();
+    let mut statement = conn.prepare(&format!(
+        "SELECT {MATCH_COLUMNS}
+         WHERE g.status = 'finished' AND (g.host_id = ?1 OR g.guest_id = ?1)
+         ORDER BY g.id DESC LIMIT ?2"
+    ))?;
+    let rows = statement.query_map(params![user.id, DEMO_LIST_LIMIT as i64], read_row)?;
+    let mut matches = Vec::new();
+    for row in rows {
+        let row = row?;
+        if let Some(seat) = row.seat_of(user.id) {
+            matches.push(row.info(&state.rules, seat));
+        }
+    }
+    Ok(Json(matches))
+}
+
 /// `POST /api/games`: opens a room with the caller's deck in seat 1.
 pub(crate) async fn create(
     State(state): State<AppState>,
