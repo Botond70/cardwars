@@ -258,6 +258,14 @@ pub enum AbilityEffect {
     /// Returns the most recently fallen hero from the Purgatórium to the
     /// hero hand.
     ResurrectHero,
+    /// Sends `count` of the source's other active frontline heroes of
+    /// `race` to the Purgatórium; the source permanently gains their
+    /// combined attack and defense. The targets are chosen by the player
+    /// (one per `Action::PlayAbility` target field; `count` is capped at 2).
+    Sacrifice {
+        race: String,
+        count: u8,
+    },
     /// No automated effect; the players resolve the card text themselves.
     Manual,
 }
@@ -1849,6 +1857,7 @@ impl Game {
                         card: card.id,
                         source,
                         target: None,
+                        second_target: None,
                     })
                     .collect(),
                 // Prefer aiming items at the attacked hero.
@@ -2108,6 +2117,7 @@ impl Game {
         card_id: CardId,
         source_id: HeroId,
         target_id: Option<HeroId>,
+        second_target_id: Option<HeroId>,
     ) -> Result<(), GameError> {
         let card = self
             .players
@@ -2213,6 +2223,27 @@ impl Game {
             AbilityEffect::ResurrectHero => {
                 if !state.purgatory.iter().any(|hero| hero.id != state.commander_id) {
                     return Err(GameError::InvalidTarget);
+                }
+            }
+            AbilityEffect::Sacrifice { race, count } => {
+                let chosen: Vec<HeroId> = [target_id, second_target_id].into_iter().flatten().collect();
+                let mut unique = chosen.clone();
+                unique.sort_unstable();
+                unique.dedup();
+                if chosen.len() != *count as usize || unique.len() != chosen.len() || *count > 2 {
+                    return Err(GameError::InvalidTarget);
+                }
+                for &id in &chosen {
+                    if id == source_id {
+                        return Err(GameError::InvalidTarget);
+                    }
+                    let hero = state.hero(id).ok_or(GameError::UnknownHero(id))?;
+                    if hero.status != HeroStatus::Active
+                        || !hero.role.is_frontline()
+                        || hero.definition.race != *race
+                    {
+                        return Err(GameError::InvalidTarget);
+                    }
                 }
             }
             AbilityEffect::GenerateSupply { .. }
@@ -2321,6 +2352,23 @@ impl Game {
                 let id = hero.id;
                 state.hero_hand.push(hero);
                 self.events.push(GameEvent::HeroReturned { player, hero: id });
+            }
+            AbilityEffect::Sacrifice { .. } => {
+                let chosen: Vec<HeroId> = [target_id, second_target_id].into_iter().flatten().collect();
+                let mut attack_gain = 0i32;
+                let mut defense_gain = 0i32;
+                for &id in &chosen {
+                    let hero = self.players[player].hero(id).expect("target was checked");
+                    attack_gain += hero.attack() as i32;
+                    defense_gain += hero.defense() as i32;
+                }
+                for id in chosen {
+                    self.purge_hero(player, id)?;
+                }
+                if let Some(source) = self.players[player].hero_mut(source_id) {
+                    source.modifiers.push((Stat::Attack, attack_gain, None));
+                    source.modifiers.push((Stat::Defense, defense_gain, None));
+                }
             }
             AbilityEffect::Manual => {}
         }
@@ -3256,6 +3304,10 @@ pub enum Action {
         card: CardId,
         source: HeroId,
         target: Option<HeroId>,
+        /// A second, independently chosen target; only [`AbilityEffect::Sacrifice`]
+        /// needs one.
+        #[serde(default)]
+        second_target: Option<HeroId>,
     },
     PlayItem {
         card: CardId,
@@ -3306,7 +3358,8 @@ impl Game {
                 card,
                 source,
                 target,
-            } => self.play_ability(player, card, source, target),
+                second_target,
+            } => self.play_ability(player, card, source, target, second_target),
             Action::PlayItem { card, target } => self.play_item(player, card, target),
             Action::Equip { card, hero } => self.equip(player, card, hero),
             Action::UseHeroAbility {
@@ -3359,6 +3412,31 @@ impl Game {
             .chain(self.field_ids(1 - player).into_iter().map(Some))
             .collect();
         match card.kind {
+            MixedCardKind::Ability {
+                effect: AbilityEffect::Sacrifice { .. },
+                ..
+            } => {
+                let mut actions = Vec::new();
+                for &source in &own {
+                    for &first in &own {
+                        if first == source {
+                            continue;
+                        }
+                        for &second in &own {
+                            if second == source || second == first {
+                                continue;
+                            }
+                            actions.push(Action::PlayAbility {
+                                card: card_id,
+                                source,
+                                target: Some(first),
+                                second_target: Some(second),
+                            });
+                        }
+                    }
+                }
+                actions
+            }
             MixedCardKind::Ability { .. } => own
                 .iter()
                 .flat_map(|&source| {
@@ -3366,6 +3444,7 @@ impl Game {
                         card: card_id,
                         source,
                         target,
+                        second_target: None,
                     })
                 })
                 .collect(),

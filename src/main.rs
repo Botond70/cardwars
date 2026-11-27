@@ -92,6 +92,13 @@ enum Held {
     RoleChange { hero: HeroId, role: Role },
     /// A search item, waiting on a hero picked from the revealed deck.
     SearchHero { card: CardId },
+    /// A two-target ability (so far only [`AbilityEffect::Sacrifice`]) with
+    /// its source and first target chosen; waiting for the second target.
+    SacrificeSecond {
+        card: CardId,
+        source: HeroId,
+        first: HeroId,
+    },
 }
 
 /// A place something can be dropped on.
@@ -114,6 +121,13 @@ enum Step {
     ChooseTarget {
         card: CardId,
         source: HeroId,
+    },
+    /// A two-target ability got its first target and now waits for the
+    /// second.
+    ChooseSecondTarget {
+        card: CardId,
+        source: HeroId,
+        first: HeroId,
     },
     /// A hand hero needs its role picked before it can be summoned.
     ChooseRole { hero: HeroId, slot: Option<usize> },
@@ -162,14 +176,31 @@ fn resolve(game: &Game, player: PlayerId, held: Held, spot: Spot) -> Option<Step
                 source: Some(source),
             },
             spot,
-        ) => Step::Do(Action::PlayAbility {
-            card,
-            source,
-            target: match spot {
+        ) => {
+            let target = match spot {
                 Spot::Own(hero) | Spot::Enemy(hero) => Some(hero),
                 _ => None,
-            },
-        }),
+            };
+            match (target, card_ability_effect(game, player, card)) {
+                (Some(first), Some(AbilityEffect::Sacrifice { .. })) => {
+                    Step::ChooseSecondTarget { card, source, first }
+                }
+                _ => Step::Do(Action::PlayAbility {
+                    card,
+                    source,
+                    target,
+                    second_target: None,
+                }),
+            }
+        }
+        (Held::SacrificeSecond { card, source, first }, Spot::Own(second) | Spot::Enemy(second)) => {
+            Step::Do(Action::PlayAbility {
+                card,
+                source,
+                target: Some(first),
+                second_target: Some(second),
+            })
+        }
         (Held::Card { card, source: None }, spot) => {
             let kind = game
                 .hand_cards(player)?
@@ -204,6 +235,7 @@ fn resolve(game: &Game, player: PlayerId, held: Held, spot: Spot) -> Option<Step
                         card,
                         source,
                         target: None,
+                        second_target: None,
                     };
                     if game.can_perform(player, untargeted) {
                         Step::Do(untargeted)
@@ -223,6 +255,7 @@ fn resolve(game: &Game, player: PlayerId, held: Held, spot: Spot) -> Option<Step
                             card,
                             source,
                             target: None,
+                            second_target: None,
                         };
                         game.can_perform(player, action).then_some(action)
                     })?;
@@ -234,6 +267,22 @@ fn resolve(game: &Game, player: PlayerId, held: Held, spot: Spot) -> Option<Step
         _ => return None,
     };
     Some(step)
+}
+
+/// The effect of a card in `player`'s hand, if it's an ability card.
+fn card_ability_effect(game: &Game, player: PlayerId, card: CardId) -> Option<AbilityEffect> {
+    game.hand_cards(player)?.into_iter().find(|c| c.id == card).and_then(|c| match c.kind {
+        MixedCardKind::Ability { effect, .. } => Some(effect),
+        _ => None,
+    })
+}
+
+/// Every field hero, friend or foe, as a droppable spot.
+fn hero_spots(game: &Game, player: PlayerId) -> impl Iterator<Item = Spot> {
+    field_ids(game, player)
+        .into_iter()
+        .map(Spot::Own)
+        .chain(field_ids(game, 1 - player).into_iter().map(Spot::Enemy))
 }
 
 /// Summon straight away if only one of the `allowed` roles works.
@@ -263,19 +312,14 @@ fn role_step(
 fn step_is_valid(game: &Game, player: PlayerId, step: &Step) -> bool {
     match *step {
         Step::Do(action) => game.can_perform(player, action),
-        Step::ChooseTarget { card, source } => field_ids(game, player)
-            .into_iter()
-            .chain(field_ids(game, 1 - player))
-            .any(|target| {
-                game.can_perform(
-                    player,
-                    Action::PlayAbility {
-                        card,
-                        source,
-                        target: Some(target),
-                    },
-                )
-            }),
+        Step::ChooseTarget { card, source } => hero_spots(game, player).any(|spot| {
+            resolve(game, player, Held::Card { card, source: Some(source) }, spot)
+                .is_some_and(|step| step_is_valid(game, player, &step))
+        }),
+        Step::ChooseSecondTarget { card, source, first } => hero_spots(game, player).any(|spot| {
+            resolve(game, player, Held::SacrificeSecond { card, source, first }, spot)
+                .is_some_and(|step| step_is_valid(game, player, &step))
+        }),
         Step::ChooseRole { .. } => true,
         Step::ChooseHeroFromDeck { card } => game
             .hero_deck(player)
@@ -553,6 +597,10 @@ impl Table {
                     card,
                     source: Some(source),
                 }));
+                self.message.set(None);
+            }
+            Some(Step::ChooseSecondTarget { card, source, first }) => {
+                self.held.set(Some(Held::SacrificeSecond { card, source, first }));
                 self.message.set(None);
             }
             Some(Step::ChooseRole { hero, slot }) => {
@@ -3358,6 +3406,10 @@ fn card_effect_text(game: &Game, player: PlayerId, kind: &MixedCardKind) -> Stri
             AbilityEffect::ResurrectHero => {
                 "Return your latest fallen hero from the Purgatórium to your hand.".into()
             }
+            AbilityEffect::Sacrifice { race, count } => format!(
+                "Sacrifice {count} other active {race} hero(es) from the frontline to the \
+                 Purgatórium; this hero permanently gains their combined ATK and DEF."
+            ),
             AbilityEffect::Manual => "Not automated: resolve the card text by hand.".into(),
         },
         MixedCardKind::Item { effect, .. } => match effect {
@@ -3495,6 +3547,19 @@ fn held_hint(game: &Game, player: PlayerId, held: Held) -> String {
                     format!("{} — drop on a hero or your field.", card.name)
                 }
             }
+        }
+        Held::SacrificeSecond { card, first, .. } => {
+            let name = game
+                .hand_cards(player)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|c| c.id == card)
+                .map(|card| card.name)
+                .unwrap_or_default();
+            format!(
+                "{name} — sacrificing {}; choose a second hero.",
+                hero_name(first)
+            )
         }
     }
 }

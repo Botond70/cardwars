@@ -223,7 +223,7 @@ abilities:
     heroes: [102, 103, 104, 105, 106, 107, 108, 109]
     genome_cost: 3
     text: "Válassz ki 2 Lidérc hőst a frontvonalról, küldd a purgatóriumba, majd az aktiváló hős megkapja ezek támadó és védelmi pontjait."
-    effect: { type: manual }
+    effect: { type: sacrifice, race: Lidérc, count: 2 }
 
 items:
   - id: 4001

@@ -350,7 +350,7 @@ fn genome_attack_uses_genome_and_prevents_normal_attack() {
     add_combatants(&mut game);
     to_combat(&mut game);
     game.players[1].hero_mut(101).unwrap().definition.defense = 4;
-    game.play_ability(0, 500, 1, Some(101)).unwrap();
+    game.play_ability(0, 500, 1, Some(101), None).unwrap();
     assert_eq!(game.hero_genome(0, 1), Some(2));
     assert_eq!(game.attack(0, 1, 101), Err(GameError::CannotAttack));
     assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
@@ -374,7 +374,7 @@ fn ability_cards_only_work_for_their_hero() {
     add_combatants(&mut game);
     to_combat(&mut game);
     assert_eq!(
-        game.play_ability(0, 500, 1, Some(101)),
+        game.play_ability(0, 500, 1, Some(101), None),
         Err(GameError::WrongHero)
     );
 }
@@ -422,7 +422,7 @@ fn support_zone_needs_reach_while_the_frontline_is_held() {
     );
     to_combat(&mut game);
     assert_eq!(game.attack(0, 1, 150), Err(GameError::InvalidTarget));
-    game.play_ability(0, 500, 1, Some(150)).unwrap();
+    game.play_ability(0, 500, 1, Some(150), None).unwrap();
     assert_eq!(game.hero_status(1, 150), Some(HeroStatus::Down));
 }
 
@@ -489,7 +489,7 @@ fn extra_targets_hit_the_nearest_frontline_neighbours() {
         ),
     );
     to_combat(&mut game);
-    game.play_ability(0, 500, 1, Some(102)).unwrap();
+    game.play_ability(0, 500, 1, Some(102), None).unwrap();
     for id in [101, 102, 103] {
         assert_eq!(game.hero_status(1, id), Some(HeroStatus::Down), "hero {id}");
     }
@@ -678,7 +678,7 @@ fn block_card_cancels_an_attack_unless_unblockable() {
     hand_card(&mut game, 1, block(900));
     to_combat(&mut game);
     game.attack(0, 1, 101).unwrap();
-    game.play_ability(1, 900, 101, None).unwrap();
+    game.play_ability(1, 900, 101, None, None).unwrap();
     assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Active));
     assert_eq!(game.hero_genome(1, 101), Some(2));
 
@@ -712,7 +712,7 @@ fn block_cards_are_reactions_only() {
     );
     to_main(&mut game);
     assert_eq!(
-        game.play_ability(0, 900, 1, None),
+        game.play_ability(0, 900, 1, None, None),
         Err(GameError::NoPendingAttack)
     );
     assert!(game.playable_cards(0).is_empty());
@@ -814,11 +814,11 @@ fn recovery_abilities_need_a_support_hero() {
     );
     to_main(&mut game);
     assert_eq!(
-        game.play_ability(0, 500, 1, Some(2)),
+        game.play_ability(0, 500, 1, Some(2), None),
         Err(GameError::NeedsSupport)
     );
     game.players[0].hero_mut(1).unwrap().role = Role::Support;
-    game.play_ability(0, 500, 1, Some(2)).unwrap();
+    game.play_ability(0, 500, 1, Some(2), None).unwrap();
     assert_eq!(game.hero_status(0, 2), Some(HeroStatus::Active));
 }
 
@@ -850,7 +850,7 @@ fn sealed_heroes_cannot_be_recovered() {
         ),
     );
     to_main(&mut game);
-    game.play_ability(0, 500, 1, Some(101)).unwrap();
+    game.play_ability(0, 500, 1, Some(101), None).unwrap();
     assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
     end_turn(&mut game);
     to_main(&mut game);
@@ -858,6 +858,68 @@ fn sealed_heroes_cannot_be_recovered() {
         game.play_item(1, 600, Some(101)),
         Err(GameError::HeroUnavailable)
     );
+}
+
+#[test]
+fn sacrifice_purges_two_chosen_allies_and_buffs_the_source() {
+    let mut game = start_game();
+    let mut source = hero(1, Role::Attacker, 3, 2);
+    source.race = "Lidérc".into();
+    place(&mut game, 0, source, Role::Attacker, 0);
+    let mut first = hero(2, Role::Attacker, 4, 1);
+    first.race = "Lidérc".into();
+    place(&mut game, 0, first, Role::Attacker, 1);
+    let mut second = hero(3, Role::Attacker, 2, 3);
+    second.race = "Lidérc".into();
+    place(&mut game, 0, second, Role::Attacker, 2);
+    // Neither a valid sacrifice: a different race, and an enemy hero.
+    place(&mut game, 0, hero(4, Role::Attacker, 9, 9), Role::Attacker, 3);
+    let mut enemy = hero(101, Role::Attacker, 9, 9);
+    enemy.race = "Lidérc".into();
+    place(&mut game, 1, enemy, Role::Attacker, 0);
+    hand_card(
+        &mut game,
+        0,
+        card(
+            500,
+            MixedCardKind::Ability {
+                genome_cost: 1,
+                effect: AbilityEffect::Sacrifice {
+                    race: "Lidérc".into(),
+                    count: 2,
+                },
+                heroes: vec![],
+            },
+        ),
+    );
+    to_main(&mut game);
+
+    assert_eq!(
+        game.play_ability(0, 500, 1, Some(2), None),
+        Err(GameError::InvalidTarget),
+        "needs two targets"
+    );
+    assert_eq!(
+        game.play_ability(0, 500, 1, Some(1), Some(2)),
+        Err(GameError::InvalidTarget),
+        "the source can't sacrifice itself"
+    );
+    assert_eq!(
+        game.play_ability(0, 500, 1, Some(2), Some(4)),
+        Err(GameError::InvalidTarget),
+        "both targets must be the named race"
+    );
+    assert_eq!(
+        game.play_ability(0, 500, 1, Some(2), Some(101)),
+        Err(GameError::UnknownHero(101)),
+        "targets must be the activator's own heroes"
+    );
+
+    game.play_ability(0, 500, 1, Some(2), Some(3)).unwrap();
+    assert!(game.in_purgatory(0, 2));
+    assert!(game.in_purgatory(0, 3));
+    assert_eq!(game.hero_attack(0, 1), Some(3 + 4 + 2));
+    assert_eq!(game.hero_defense(0, 1), Some(2 + 1 + 3));
 }
 
 // -- Rule 6: supply shortage -------------------------------------------------
@@ -1202,7 +1264,7 @@ fn summon_with_brings_companions() {
         ),
     );
     to_main(&mut game);
-    game.play_ability(0, 700, 1, None).unwrap();
+    game.play_ability(0, 700, 1, None, None).unwrap();
     for id in [50, 51, 52] {
         assert!(game.hero_role(0, id).is_some(), "special {id} is on the field");
     }
@@ -1233,7 +1295,7 @@ fn special_hero_can_only_enter_play_through_ability_effect() {
     );
     to_main(&mut game);
     game.summon_hero(0, 1, Role::Attacker, None).unwrap();
-    game.play_ability(0, 700, 1, None).unwrap();
+    game.play_ability(0, 700, 1, None, None).unwrap();
     assert_eq!(game.hero_role(0, 50), Some(Role::Support));
     assert_eq!(game.hero_genome(0, 1), Some(2));
     assert_eq!(
