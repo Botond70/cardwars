@@ -92,13 +92,16 @@ enum Held {
     RoleChange { hero: HeroId, role: Role },
     /// A search item, waiting on a hero picked from the revealed deck.
     SearchHero { card: CardId },
-    /// A two-target ability (so far only [`AbilityEffect::Sacrifice`]) with
-    /// its source and first target chosen; waiting for the second target.
-    SacrificeSecond {
+    /// A two-target ability ([`AbilityEffect::Sacrifice`]) with its source
+    /// and first target chosen; waiting for the second target.
+    SecondTarget {
         card: CardId,
         source: HeroId,
         first: HeroId,
     },
+    /// A two-target item ([`ItemEffect::Duel`]) with its first (own) target
+    /// chosen; waiting for the second (enemy) target.
+    ItemSecondTarget { card: CardId, first: HeroId },
 }
 
 /// A place something can be dropped on.
@@ -129,6 +132,9 @@ enum Step {
         source: HeroId,
         first: HeroId,
     },
+    /// A two-target item got its first (own) target and now waits for the
+    /// second (enemy) target.
+    ChooseSecondItemTarget { card: CardId, first: HeroId },
     /// A hand hero needs its role picked before it can be summoned.
     ChooseRole { hero: HeroId, slot: Option<usize> },
     /// A search item needs a hero picked out of the hero deck.
@@ -193,10 +199,17 @@ fn resolve(game: &Game, player: PlayerId, held: Held, spot: Spot) -> Option<Step
                 }),
             }
         }
-        (Held::SacrificeSecond { card, source, first }, Spot::Own(second) | Spot::Enemy(second)) => {
+        (Held::SecondTarget { card, source, first }, Spot::Own(second) | Spot::Enemy(second)) => {
             Step::Do(Action::PlayAbility {
                 card,
                 source,
+                target: Some(first),
+                second_target: Some(second),
+            })
+        }
+        (Held::ItemSecondTarget { card, first }, Spot::Own(second) | Spot::Enemy(second)) => {
+            Step::Do(Action::PlayItem {
+                card,
                 target: Some(first),
                 second_target: Some(second),
             })
@@ -223,13 +236,23 @@ fn resolve(game: &Game, player: PlayerId, held: Held, spot: Spot) -> Option<Step
                     },
                     Spot::Field,
                 ) => Step::ChooseHeroFromDeck { card },
+                (
+                    MixedCardKind::Item {
+                        effect: ItemEffect::Duel,
+                        ..
+                    },
+                    Spot::Own(hero),
+                ) => Step::ChooseSecondItemTarget { card, first: hero },
                 (MixedCardKind::Item { .. }, Spot::Own(hero)) => Step::Do(Action::PlayItem {
                     card,
                     target: Some(hero),
+                    second_target: None,
                 }),
-                (MixedCardKind::Item { .. }, Spot::Field) => {
-                    Step::Do(Action::PlayItem { card, target: None })
-                }
+                (MixedCardKind::Item { .. }, Spot::Field) => Step::Do(Action::PlayItem {
+                    card,
+                    target: None,
+                    second_target: None,
+                }),
                 (MixedCardKind::Ability { .. }, Spot::Own(source)) => {
                     let untargeted = Action::PlayAbility {
                         card,
@@ -317,7 +340,11 @@ fn step_is_valid(game: &Game, player: PlayerId, step: &Step) -> bool {
                 .is_some_and(|step| step_is_valid(game, player, &step))
         }),
         Step::ChooseSecondTarget { card, source, first } => hero_spots(game, player).any(|spot| {
-            resolve(game, player, Held::SacrificeSecond { card, source, first }, spot)
+            resolve(game, player, Held::SecondTarget { card, source, first }, spot)
+                .is_some_and(|step| step_is_valid(game, player, &step))
+        }),
+        Step::ChooseSecondItemTarget { card, first } => hero_spots(game, player).any(|spot| {
+            resolve(game, player, Held::ItemSecondTarget { card, first }, spot)
                 .is_some_and(|step| step_is_valid(game, player, &step))
         }),
         Step::ChooseRole { .. } => true,
@@ -331,6 +358,7 @@ fn step_is_valid(game: &Game, player: PlayerId, step: &Step) -> bool {
                     Action::PlayItem {
                         card,
                         target: Some(hero.id),
+                        second_target: None,
                     },
                 )
             }),
@@ -600,7 +628,11 @@ impl Table {
                 self.message.set(None);
             }
             Some(Step::ChooseSecondTarget { card, source, first }) => {
-                self.held.set(Some(Held::SacrificeSecond { card, source, first }));
+                self.held.set(Some(Held::SecondTarget { card, source, first }));
+                self.message.set(None);
+            }
+            Some(Step::ChooseSecondItemTarget { card, first }) => {
+                self.held.set(Some(Held::ItemSecondTarget { card, first }));
                 self.message.set(None);
             }
             Some(Step::ChooseRole { hero, slot }) => {
@@ -1033,6 +1065,7 @@ fn GameScreen(
                         Action::PlayItem {
                             card,
                             target: Some(hero.id),
+                            second_target: None,
                         },
                     )
                 })
@@ -2226,6 +2259,7 @@ fn player_view(game: &Game, player: PlayerId, ctx: &ViewCtx) -> PlayerView {
                 MixedCardKind::Item { .. } => Some(Action::PlayItem {
                     card: card.id,
                     target: None,
+                    second_target: None,
                 }),
                 _ => None,
             }
@@ -2457,7 +2491,11 @@ fn SearchHeroPicker(owner: PlayerId, card: CardId, heroes: Vec<HeroDefinition>) 
                                 key: "{hero.id}",
                                 class: "pile-tile",
                                 onclick: move |_| {
-                                    table.act(Action::PlayItem { card, target: Some(hero.id) });
+                                    table.act(Action::PlayItem {
+                                        card,
+                                        target: Some(hero.id),
+                                        second_target: None,
+                                    });
                                 },
                                 img {
                                     class: "pile-tile-portrait",
@@ -3434,6 +3472,9 @@ fn card_effect_text(game: &Game, player: PlayerId, kind: &MixedCardKind) -> Stri
             ItemEffect::Reinforce { cost, margin } => format!(
                 "If the enemy frontline has {margin}+ more heroes, pay {cost} supply: a hero from your hero deck joins the frontline."
             ),
+            ItemEffect::Duel => "Choose one of your heroes and one of the enemy's: from \
+                 now on, they may only attack each other, until one of them goes down."
+                .into(),
             ItemEffect::Manual => "Not automated: resolve the card text by hand.".into(),
         },
         MixedCardKind::Equipment {
@@ -3548,7 +3589,7 @@ fn held_hint(game: &Game, player: PlayerId, held: Held) -> String {
                 }
             }
         }
-        Held::SacrificeSecond { card, first, .. } => {
+        Held::SecondTarget { card, first, .. } => {
             let name = game
                 .hand_cards(player)
                 .unwrap_or_default()
@@ -3558,6 +3599,19 @@ fn held_hint(game: &Game, player: PlayerId, held: Held) -> String {
                 .unwrap_or_default();
             format!(
                 "{name} — sacrificing {}; choose a second hero.",
+                hero_name(first)
+            )
+        }
+        Held::ItemSecondTarget { card, first } => {
+            let name = game
+                .hand_cards(player)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|c| c.id == card)
+                .map(|card| card.name)
+                .unwrap_or_default();
+            format!(
+                "{name} — {} will duel; choose the enemy hero.",
                 hero_name(first)
             )
         }

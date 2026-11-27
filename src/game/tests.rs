@@ -601,10 +601,11 @@ fn reaction_item_answers_an_attack_on_the_opponents_turn() {
         game.response_options(),
         vec![Action::PlayItem {
             card: 900,
-            target: Some(101)
+            target: Some(101),
+            second_target: None
         }]
     );
-    game.play_item(1, 900, Some(101)).unwrap();
+    game.play_item(1, 900, Some(101), None).unwrap();
     assert!(game.pending_attack().is_none());
     assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Active));
     assert!(game.attacks_locked());
@@ -655,7 +656,7 @@ fn barricade_protects_two_zones() {
     );
     to_combat(&mut game);
     game.attack(0, 1, 102).unwrap();
-    game.play_item(1, 900, Some(102)).unwrap();
+    game.play_item(1, 900, Some(102), None).unwrap();
     assert_eq!(game.hero_status(1, 102), Some(HeroStatus::Active));
     // The barricade covers slots 3 and 4.
     assert_eq!(game.attack(0, 2, 101), Err(GameError::InvalidTarget));
@@ -855,7 +856,7 @@ fn sealed_heroes_cannot_be_recovered() {
     end_turn(&mut game);
     to_main(&mut game);
     assert_eq!(
-        game.play_item(1, 600, Some(101)),
+        game.play_item(1, 600, Some(101), None),
         Err(GameError::HeroUnavailable)
     );
 }
@@ -920,6 +921,75 @@ fn sacrifice_purges_two_chosen_allies_and_buffs_the_source() {
     assert!(game.in_purgatory(0, 3));
     assert_eq!(game.hero_attack(0, 1), Some(3 + 4 + 2));
     assert_eq!(game.hero_defense(0, 1), Some(2 + 1 + 3));
+}
+
+#[test]
+fn duel_item_locks_a_pair_of_heroes_until_one_of_them_falls() {
+    let mut game = start_game();
+    place(&mut game, 0, hero(1, Role::Attacker, 5, 5), Role::Attacker, 0);
+    place(&mut game, 0, hero(2, Role::Attacker, 10, 10), Role::Attacker, 1);
+    place(&mut game, 1, hero(101, Role::Attacker, 1, 1), Role::Attacker, 0);
+    place(&mut game, 1, hero(102, Role::Attacker, 1, 1), Role::Attacker, 1);
+    hand_card(
+        &mut game,
+        0,
+        card(
+            900,
+            MixedCardKind::Item {
+                effect: ItemEffect::Duel,
+                reaction: false,
+            },
+        ),
+    );
+    to_main(&mut game);
+
+    assert_eq!(
+        game.play_item(0, 900, None, Some(101)),
+        Err(GameError::InvalidTarget),
+        "needs an own hero too"
+    );
+    assert_eq!(
+        game.play_item(0, 900, Some(1), None),
+        Err(GameError::InvalidTarget),
+        "needs an enemy hero too"
+    );
+    assert_eq!(
+        game.play_item(0, 900, Some(1), Some(2)),
+        Err(GameError::UnknownHero(2)),
+        "the second target must be an enemy hero"
+    );
+    assert_eq!(
+        game.play_item(0, 900, Some(101), Some(101)),
+        Err(GameError::UnknownHero(101)),
+        "the first target must be an own hero"
+    );
+
+    game.play_item(0, 900, Some(1), Some(101)).unwrap();
+    advance(&mut game);
+
+    assert!(
+        !game.can_perform(0, Action::Attack { attacker: 1, target: 102 }),
+        "the duel-locked hero can't attack anyone but its partner"
+    );
+    assert!(
+        game.can_perform(0, Action::Attack { attacker: 1, target: 101 }),
+        "the duel-locked hero can still attack its partner"
+    );
+    assert!(
+        game.can_perform(0, Action::Attack { attacker: 2, target: 101 }),
+        "a hero outside the duel isn't restricted from attacking a locked hero"
+    );
+
+    // Down the locked enemy hero with the uninvolved attacker, so the
+    // duel-locked hero (1) never acts and its lock-based restriction can
+    // still be observed afterwards.
+    game.attack(0, 2, 101).unwrap();
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
+
+    assert!(
+        game.can_perform(0, Action::Attack { attacker: 1, target: 102 }),
+        "the duel lifted once its partner went down"
+    );
 }
 
 // -- Rule 6: supply shortage -------------------------------------------------
@@ -1028,11 +1098,11 @@ fn search_hero_picks_a_chosen_hero_instead_of_drawing_blind() {
     game.players[0].supply = 5;
     assert!(game.players[0].hero_deck.iter().any(|h| h.id == 3), "hero 3 starts in the deck");
     assert_eq!(
-        game.play_item(0, 900, None),
+        game.play_item(0, 900, None, None),
         Err(GameError::InvalidTarget),
         "a search must name which hero"
     );
-    game.play_item(0, 900, Some(3)).unwrap();
+    game.play_item(0, 900, Some(3), None).unwrap();
     assert!(game.hero_hand(0).unwrap().iter().any(|h| h.id == 3));
     assert!(!game.players[0].hero_deck.iter().any(|h| h.id == 3));
     assert_eq!(game.supply(0), Some(3));

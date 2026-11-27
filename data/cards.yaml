@@ -242,7 +242,7 @@ items:
   - id: 4004
     name: Triagenoid
     text: "Aktiváláskor kiválasztasz egy saját Hőst valamint az ellenfél egyik Hősét ezután csak egymást támadhatják."
-    effect: { type: manual }
+    effect: { type: duel }
   - id: 4005
     name: Vakító Villanás
     text: "Abban a körben amiben aktiválták egyik fél sem támadhat."

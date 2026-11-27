@@ -328,6 +328,11 @@ pub enum ItemEffect {
         cost: u8,
         margin: u8,
     },
+    /// Locks a chosen own hero (`target`) and a chosen enemy hero
+    /// (`second_target`) into a duel: from then on, each may only attack
+    /// the other. The lock lifts the moment either of them goes down, is
+    /// sealed or is purged.
+    Duel,
     /// No automated effect; the players resolve the card text themselves.
     Manual,
 }
@@ -1033,6 +1038,10 @@ pub struct Game {
     pending_attack: Option<PendingAttack>,
     /// Nobody may attack during this turn number.
     attacks_locked_turn: Option<u32>,
+    /// Heroes locked into a mutual duel by [`AbilityEffect::Duel`]: each
+    /// pair may only attack its own partner, until one of them goes down,
+    /// is sealed or is purged.
+    duels: Vec<(HeroId, HeroId)>,
     opening_roll: [u8; 2],
     /// Every random choice comes from here, so a seed replays exactly.
     rng: StdRng,
@@ -1179,6 +1188,7 @@ impl Game {
             hero_abilities: Arc::default(),
             pending_attack: None,
             attacks_locked_turn: None,
+            duels: Vec::new(),
             opening_roll,
             rng,
         };
@@ -1689,6 +1699,10 @@ impl Game {
         if !attacker.can_attack(self.turn) || self.attacks_locked() {
             return Err(GameError::CannotAttack);
         }
+        let duel_partners: Vec<HeroId> = self.duel_partners(attacker_id).collect();
+        if !duel_partners.is_empty() && !duel_partners.contains(&target_id) {
+            return Err(GameError::InvalidTarget);
+        }
         let reaches = reaches_support
             || attacker
                 .definition
@@ -1867,6 +1881,7 @@ impl Game {
                     .map(|target| Action::PlayItem {
                         card: card.id,
                         target,
+                        second_target: None,
                     })
                     .collect(),
                 MixedCardKind::Equipment { .. } => Vec::new(),
@@ -2403,6 +2418,7 @@ impl Game {
         player: PlayerId,
         card_id: CardId,
         target_id: Option<HeroId>,
+        second_target_id: Option<HeroId>,
     ) -> Result<(), GameError> {
         let card = self
             .players
@@ -2473,6 +2489,18 @@ impl Game {
                     .any(|hero| hero.first_frontline_role().is_some())
                 {
                     return Err(GameError::NothingToDraw);
+                }
+            }
+            ItemEffect::Duel => {
+                if own_target()?.status != HeroStatus::Active {
+                    return Err(GameError::HeroUnavailable);
+                }
+                let enemy_target = second_target_id.ok_or(GameError::InvalidTarget)?;
+                let enemy_hero = self.players[1 - player]
+                    .hero(enemy_target)
+                    .ok_or(GameError::UnknownHero(enemy_target))?;
+                if enemy_hero.status != HeroStatus::Active {
+                    return Err(GameError::HeroUnavailable);
                 }
             }
             ItemEffect::DrawCards { .. }
@@ -2575,6 +2603,11 @@ impl Game {
                 self.events
                     .push(GameEvent::HeroSummoned { player, hero, role });
                 self.summon_companions(player, hero);
+            }
+            ItemEffect::Duel => {
+                let own = target_id.expect("own target was checked");
+                let enemy_target = second_target_id.expect("enemy target was checked");
+                self.duels.push((own, enemy_target));
             }
             ItemEffect::Manual => {}
         }
@@ -2693,6 +2726,7 @@ impl Game {
     /// which take a step of the shortage penalty: halved, then down, then
     /// purged. Already-downed heroes consume no supply and owe nothing.
     fn pay_upkeep(&mut self, player_id: PlayerId, withheld: &[HeroId]) {
+        let mut newly_down = Vec::new();
         let player = &mut self.players[player_id];
         for hero in player
             .field
@@ -2709,8 +2743,14 @@ impl Game {
             hero.shortage_stage = hero.shortage_stage.saturating_add(1);
             match hero.shortage_stage {
                 1 => hero.halved_by_shortage = true,
-                2 => hero.status = HeroStatus::Down,
-                _ => hero.status = HeroStatus::Purged,
+                2 => {
+                    hero.status = HeroStatus::Down;
+                    newly_down.push(hero.definition.id);
+                }
+                _ => {
+                    hero.status = HeroStatus::Purged;
+                    newly_down.push(hero.definition.id);
+                }
             }
             self.events.push(GameEvent::SupplyShortage {
                 player: player_id,
@@ -2723,6 +2763,9 @@ impl Game {
                     hero: hero.definition.id,
                 });
             }
+        }
+        for id in newly_down {
+            self.clear_duels_for(id);
         }
         self.sweep_purgatory(player_id);
     }
@@ -2741,6 +2784,7 @@ impl Game {
             player,
             hero: hero_id,
         });
+        self.clear_duels_for(hero_id);
         Ok(())
     }
 
@@ -2753,8 +2797,27 @@ impl Game {
             player,
             hero: hero_id,
         });
+        self.clear_duels_for(hero_id);
         self.sweep_purgatory(player);
         Ok(())
+    }
+
+    /// Every hero `hero_id` is currently duel-locked with.
+    fn duel_partners(&self, hero_id: HeroId) -> impl Iterator<Item = HeroId> + '_ {
+        self.duels.iter().filter_map(move |&(a, b)| {
+            if a == hero_id {
+                Some(b)
+            } else if b == hero_id {
+                Some(a)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Releases every duel lock involving `hero_id`, e.g. because it died.
+    fn clear_duels_for(&mut self, hero_id: HeroId) {
+        self.duels.retain(|&(a, b)| a != hero_id && b != hero_id);
     }
 
     /// Moves every purged hero off the field into the Purgatórium, and ends
@@ -3312,6 +3375,10 @@ pub enum Action {
     PlayItem {
         card: CardId,
         target: Option<HeroId>,
+        /// A second, independently chosen target; only [`ItemEffect::Duel`]
+        /// needs one.
+        #[serde(default)]
+        second_target: Option<HeroId>,
     },
     Equip {
         card: CardId,
@@ -3360,7 +3427,11 @@ impl Game {
                 target,
                 second_target,
             } => self.play_ability(player, card, source, target, second_target),
-            Action::PlayItem { card, target } => self.play_item(player, card, target),
+            Action::PlayItem {
+                card,
+                target,
+                second_target,
+            } => self.play_item(player, card, target, second_target),
             Action::Equip { card, hero } => self.equip(player, card, hero),
             Action::UseHeroAbility {
                 hero,
@@ -3457,13 +3528,32 @@ impl Game {
                 .map(|definition| Action::PlayItem {
                     card: card_id,
                     target: Some(definition.id),
+                    second_target: None,
                 })
                 .collect(),
+            MixedCardKind::Item {
+                effect: ItemEffect::Duel,
+                ..
+            } => {
+                let enemy_ids = self.field_ids(1 - player);
+                let mut actions = Vec::new();
+                for &first in &own {
+                    for &second in &enemy_ids {
+                        actions.push(Action::PlayItem {
+                            card: card_id,
+                            target: Some(first),
+                            second_target: Some(second),
+                        });
+                    }
+                }
+                actions
+            }
             MixedCardKind::Item { .. } => targets
                 .iter()
                 .map(|&target| Action::PlayItem {
                     card: card_id,
                     target,
+                    second_target: None,
                 })
                 .collect(),
             MixedCardKind::Equipment { .. } => own
