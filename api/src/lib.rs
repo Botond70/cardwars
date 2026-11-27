@@ -87,6 +87,10 @@ pub struct MatchReport<M> {
     pub seed: u64,
     pub full_decks: [DeckList; 2],
     pub moves: Vec<SeatMove<M>>,
+    /// Fingerprint of the card/ability data the reporting client played
+    /// with. Stored alongside the match so a demo watched later — maybe
+    /// after the game's data has changed — can be checked against it.
+    pub data_version: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,8 +156,11 @@ pub struct MatchInfo {
     pub winner: Option<usize>,
     /// The match ended because the loser gave up.
     pub forfeit: bool,
-    /// Fingerprint of the server's rules data; clients with different card
-    /// files can't stay in step.
+    /// Fingerprint of the card/ability data this match was dealt with.
+    /// Live matches compare it against the player's own build so two
+    /// tables with different card files don't drift apart; a finished
+    /// demo keeps whatever value it was recorded with, so it still reads
+    /// right after the game's data changes.
     pub data_version: u64,
 }
 

@@ -229,6 +229,7 @@ async fn match_results_need_both_players_and_update_records() {
         seed: 42,
         full_decks: [fake_deck("Lovagrend"), fake_deck("Lidércek")],
         moves: vec![],
+        data_version: 999,
     };
 
     let (status, _) = call(&app, "POST", "/api/matches", None, Some(report([alice.token.clone(), "forged".into()], 0))).await;
@@ -264,6 +265,7 @@ async fn hot_seat_matches_become_watchable_demos() {
         seed: 1234,
         full_decks: [fake_deck("Lovagrend"), fake_deck("Lidércek")],
         moves: moves.clone(),
+        data_version: 777,
     };
     let (status, body) = call(&app, "POST", "/api/matches", None, Some(report)).await;
     assert_eq!(status, StatusCode::CREATED);
@@ -277,6 +279,11 @@ async fn hot_seat_matches_become_watchable_demos() {
     assert_eq!(demos[0].status, MatchStatus::Finished);
     assert_eq!(demos[0].winner, Some(0));
     assert_eq!(demos[0].seed, 1234);
+    assert_eq!(demos[0].forfeit, false, "hot-seat matches never forfeit");
+    assert_eq!(
+        demos[0].data_version, 777,
+        "a demo keeps the data version it was recorded with, not the server's current one"
+    );
 
     let path = format!("/api/games/{}?since=0", recorded.demo_id);
     let (status, body) = call(&app, "GET", &path, Some(&bob.token), NO_BODY).await;

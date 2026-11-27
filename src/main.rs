@@ -896,6 +896,7 @@ fn GameScreen(
             seed: setup.seed.expect("hot-seat games always deal with a seed"),
             full_decks: setup.decks.clone(),
             moves: table.move_log.peek().clone(),
+            data_version: local_data_version(),
         };
         let client = report_client.clone();
         report_status.set(Some("Saving result…".into()));
@@ -1482,15 +1483,20 @@ fn DemoList(token: String, on_open: EventHandler<MatchId>, on_close: EventHandle
                                 let outcome = match info.winner {
                                     Some(seat) if seat == info.your_seat => "WON",
                                     Some(_) => "LOST",
-                                    None => "FORFEIT",
+                                    None => "?",
                                 };
+                                let stale = info.data_version != local_data_version();
                                 rsx! {
                                     button {
                                         key: "{id}",
                                         class: "demo-list-row",
                                         onclick: move |_| on_open.call(id),
                                         span { "{you} vs {opponent}" }
-                                        span { class: "demo-list-outcome", "{outcome}" }
+                                        span { class: "demo-list-outcome",
+                                            "{outcome}"
+                                            if info.forfeit { " · FORFEIT" }
+                                            if stale { " ⚠" }
+                                        }
                                     }
                                 }
                             }
@@ -1548,8 +1554,17 @@ fn DemoPlayer(update: MatchUpdate<Move>, on_back: EventHandler<()>) -> Element {
     let mut playing = use_signal(|| false);
     let mut speed_ms = use_signal(|| 700u64);
 
+    let stale_data = info.data_version != local_data_version();
+    let outcome = info.winner.map(|winner| match info.forfeit {
+        true => format!("{} forfeited · {} wins", names[1 - winner], names[winner]),
+        false => format!("{} wins", names[winner]),
+    });
+
     // Recomputed from scratch whenever `step` changes: simpler than
-    // incremental undo, and cheap enough for a turn-based card game.
+    // incremental undo, and cheap enough for a turn-based card game. Stops
+    // at the first move the current rules no longer accept, rather than
+    // silently drifting away from what was actually played.
+    let mut diverged_at = None;
     let game = {
         let config = GameConfig {
             seed: Some(seed),
@@ -1558,8 +1573,11 @@ fn DemoPlayer(update: MatchUpdate<Move>, on_back: EventHandler<()>) -> Element {
         let mut game = Game::from_decks(&read_data("cards.yaml"), [decks.0.clone(), decks.1.clone()], config)
             .expect("a stored demo's decks should still build");
         let _ = game.load_hero_abilities_str(&read_data("abilities.yaml"));
-        for entry in moves_for_replay.iter().take(step()) {
-            let _ = game.apply_move(entry.seat, entry.mv);
+        for (index, entry) in moves_for_replay.iter().take(step()).enumerate() {
+            if let Err(error) = game.apply_move(entry.seat, entry.mv) {
+                diverged_at.get_or_insert((index, format!("{error:?}")));
+                break;
+            }
         }
         game
     };
@@ -1591,6 +1609,19 @@ fn DemoPlayer(update: MatchUpdate<Move>, on_back: EventHandler<()>) -> Element {
 
     rsx! {
         div { class: "demo-viewer",
+            if let Some(outcome) = &outcome {
+                p { class: "demo-outcome", "{outcome}" }
+            }
+            if stale_data {
+                p { class: "demo-warning",
+                    "⚠ Recorded with a different version of the game's data — the replay may not match what was actually played."
+                }
+            }
+            if let Some((index, error)) = &diverged_at {
+                p { class: "demo-warning",
+                    "⚠ Replay diverged at move {index + 1}: the current rules no longer accept it ({error}). Later moves aren't shown."
+                }
+            }
             div { class: "demo-controls",
                 button { class: "seat-button seat-secondary", onclick: move |_| on_back.call(()), "‹ BACK" }
                 button {

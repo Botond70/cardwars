@@ -207,6 +207,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              guest_deck TEXT,
              winner_seat INTEGER,
              forfeit INTEGER NOT NULL DEFAULT 0,
+             data_version INTEGER NOT NULL DEFAULT 0,
              created_at INTEGER NOT NULL,
              updated_at INTEGER NOT NULL
          );
@@ -218,7 +219,21 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              data TEXT NOT NULL,
              PRIMARY KEY (game_id, idx)
          );",
-    )
+    )?;
+    // A database from before demos tracked their data version: `games`
+    // exists but lacks the column `CREATE TABLE IF NOT EXISTS` just added
+    // for new ones.
+    let has_data_version: bool = conn.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('games') WHERE name = 'data_version'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_data_version {
+        conn.execute_batch(
+            "ALTER TABLE games ADD COLUMN data_version INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    Ok(())
 }
 
 /// Removes expired sessions; returns how many.
@@ -668,8 +683,8 @@ fn store_demo(conn: &Connection, players: [UserId; 2], report: &MatchReport<Move
     let when = now();
     conn.execute(
         "INSERT INTO games
-             (host_id, guest_id, status, seed, host_deck, guest_deck, winner_seat, forfeit, created_at, updated_at)
-         VALUES (?1, ?2, 'finished', ?3, ?4, ?5, ?6, 0, ?7, ?7)",
+             (host_id, guest_id, status, seed, host_deck, guest_deck, winner_seat, forfeit, data_version, created_at, updated_at)
+         VALUES (?1, ?2, 'finished', ?3, ?4, ?5, ?6, 0, ?7, ?8, ?8)",
         params![
             players[0],
             players[1],
@@ -677,6 +692,7 @@ fn store_demo(conn: &Connection, players: [UserId; 2], report: &MatchReport<Move
             host_deck,
             guest_deck,
             report.winner as i64,
+            report.data_version as i64,
             when,
         ],
     )?;

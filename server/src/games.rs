@@ -44,6 +44,10 @@ struct MatchRow {
     seed: u64,
     winner: Option<usize>,
     forfeit: bool,
+    /// Fingerprint of the data this match was dealt with — stored at
+    /// creation (online) or reported (hot-seat) time, not the server's
+    /// current one, so an old demo still flags itself after a data update.
+    data_version: u64,
 }
 
 impl MatchRow {
@@ -57,7 +61,7 @@ impl MatchRow {
         }
     }
 
-    fn info(&self, rules: &Rules, seat: usize) -> MatchInfo {
+    fn info(&self, seat: usize) -> MatchInfo {
         MatchInfo {
             id: self.id,
             status: self.status,
@@ -67,7 +71,7 @@ impl MatchRow {
             your_seat: seat,
             winner: self.winner,
             forfeit: self.forfeit,
-            data_version: rules.data_version,
+            data_version: self.data_version,
         }
     }
 
@@ -77,7 +81,7 @@ impl MatchRow {
 }
 
 const MATCH_COLUMNS: &str = "g.id, g.status, g.host_id, g.guest_id, h.username, u.username,
-     g.host_deck, g.guest_deck, g.seed, g.winner_seat, g.forfeit
+     g.host_deck, g.guest_deck, g.seed, g.winner_seat, g.forfeit, g.data_version
      FROM games g JOIN users h ON h.id = g.host_id LEFT JOIN users u ON u.id = g.guest_id";
 
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MatchRow> {
@@ -93,6 +97,7 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MatchRow> {
         seed: row.get::<_, i64>(8)? as u64,
         winner: row.get::<_, Option<i64>>(9)?.map(|seat| seat as usize),
         forfeit: row.get(10)?,
+        data_version: row.get::<_, i64>(11)? as u64,
     })
 }
 
@@ -252,7 +257,7 @@ pub(crate) async fn mine(
     for row in rows {
         let row = row?;
         if let Some(seat) = row.seat_of(user.id) {
-            matches.push(row.info(&state.rules, seat));
+            matches.push(row.info(seat));
         }
     }
     Ok(Json(matches))
@@ -278,7 +283,7 @@ pub(crate) async fn demos(
     for row in rows {
         let row = row?;
         if let Some(seat) = row.seat_of(user.id) {
-            matches.push(row.info(&state.rules, seat));
+            matches.push(row.info(seat));
         }
     }
     Ok(Json(matches))
@@ -309,12 +314,12 @@ pub(crate) async fn create(
     let seed: u64 = rand::rng().random();
     let deck = serde_json::to_string(&body.deck).map_err(ApiError::internal)?;
     conn.execute(
-        "INSERT INTO games (host_id, status, seed, host_deck, created_at, updated_at)
-         VALUES (?1, 'waiting', ?2, ?3, ?4, ?4)",
-        params![user.id, seed as i64, deck, now()],
+        "INSERT INTO games (host_id, status, seed, host_deck, data_version, created_at, updated_at)
+         VALUES (?1, 'waiting', ?2, ?3, ?4, ?5, ?5)",
+        params![user.id, seed as i64, deck, state.rules.data_version as i64, now()],
     )?;
     let row = load_row(&conn, conn.last_insert_rowid())?;
-    Ok((StatusCode::CREATED, Json(row.info(&state.rules, 0))))
+    Ok((StatusCode::CREATED, Json(row.info(0))))
 }
 
 /// `POST /api/games/{id}/join`: takes seat 2 and starts the match.
@@ -355,7 +360,7 @@ pub(crate) async fn join(
     }
     games.insert(id, game);
     row = load_row(&conn, id)?;
-    Ok(Json(row.info(&state.rules, 1)))
+    Ok(Json(row.info(1)))
 }
 
 #[derive(Deserialize)]
@@ -375,7 +380,7 @@ pub(crate) async fn update(
     let conn = state.db();
     let (row, seat) = load_for(&conn, id, user.id)?;
     Ok(Json(MatchUpdate {
-        info: row.info(&state.rules, seat),
+        info: row.info(seat),
         moves: load_moves(&conn, id, since)?,
         total: move_count(&conn, id)?,
     }))
@@ -448,7 +453,7 @@ pub(crate) async fn forfeit(
     };
     finish(&conn, &row, 1 - seat, true, turns)?;
     let row = load_row(&conn, id)?;
-    Ok(Json(row.info(&state.rules, seat)))
+    Ok(Json(row.info(seat)))
 }
 
 /// `DELETE /api/games/{id}`: the host closes a room nobody has joined.

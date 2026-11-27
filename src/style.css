@@ -516,6 +516,8 @@ button { font: inherit; }
 /* --- Demo viewer ------------------------------------------------------------ */
 
 .demo-viewer { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 16px; overflow: auto; }
+.demo-outcome { margin: 0; color: var(--brass); font: 600 12px var(--mono); letter-spacing: .4px; }
+.demo-warning { margin: 0; color: #e0907f; font: 500 10px var(--mono); letter-spacing: .3px; }
 .demo-controls { flex: none; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .demo-speed { height: 24px; border: 1px solid var(--line); background: rgba(23,35,28,.76); color: var(--brass); font: 9px var(--mono); }
 .demo-scrub { width: 160px; accent-color: var(--brass); cursor: pointer; }
