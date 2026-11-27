@@ -126,7 +126,6 @@ pub struct HeroDefinition {
     pub attack: u8,
     pub defense: u8,
     pub genome: u8,
-    pub summon_cost: u8,
     pub upkeep_cost: u8,
     pub supply_production: u8,
     /// Ability ids from `abilities.yaml`.
@@ -157,7 +156,6 @@ impl HeroDefinition {
             attack: 0,
             defense: 0,
             genome: 0,
-            summon_cost: 0,
             upkeep_cost: 0,
             supply_production: 0,
             abilities: Vec::new(),
@@ -177,8 +175,7 @@ impl HeroDefinition {
         self
     }
 
-    pub fn with_supply(mut self, summon_cost: u8, upkeep_cost: u8, production: u8) -> Self {
-        self.summon_cost = summon_cost;
+    pub fn with_supply(mut self, upkeep_cost: u8, production: u8) -> Self {
         self.upkeep_cost = upkeep_cost;
         self.supply_production = production;
         self
@@ -904,18 +901,18 @@ impl Player {
     }
 
     fn can_summon_any(&self) -> bool {
-        self.hero_hand.iter().any(|hero| {
-            hero.roles.iter().any(|role| {
-                self.zone_len(*role) < ZONE_CAPACITY
-                    && (!role.is_frontline() || self.supply >= hero.summon_cost as u16)
-            })
-        })
+        self.hero_hand
+            .iter()
+            .any(|hero| hero.roles.iter().any(|role| self.zone_len(*role) < ZONE_CAPACITY))
     }
 
-    /// Upkeep owed by frontline heroes not in `withheld`.
+    /// Upkeep owed by active frontline heroes not in `withheld`. Downed
+    /// heroes consume no supply.
     fn upkeep_cost(&self, withheld: &[HeroId]) -> u16 {
         self.frontline()
-            .filter(|hero| hero.status != HeroStatus::Purged && !withheld.contains(&hero.id()))
+            .filter(|hero| {
+                hero.status == HeroStatus::Active && !withheld.contains(&hero.id())
+            })
             .map(|hero| hero.definition.upkeep_cost as u16)
             .sum()
     }
@@ -1499,16 +1496,7 @@ impl Game {
         } else {
             0
         };
-        let cost = if role.is_frontline() {
-            definition.summon_cost as u16
-        } else {
-            0
-        };
-        if state.supply < cost {
-            return Err(GameError::InsufficientSupply);
-        }
         let state = &mut self.players[player];
-        state.supply -= cost;
         let definition = state.hero_hand.remove(index);
         state
             .field
@@ -1559,16 +1547,7 @@ impl Game {
             (true, false, Some(wanted)) if wanted != hero.slot => state.pick_slot(Some(wanted))?,
             (true, false, _) => hero.slot,
         };
-        let cost = if role.is_frontline() && !hero.role.is_frontline() {
-            hero.definition.summon_cost as u16
-        } else {
-            0
-        };
-        if state.supply < cost {
-            return Err(GameError::InsufficientSupply);
-        }
         let state = &mut self.players[player];
-        state.supply -= cost;
         let hero = state.hero_mut(hero_id).expect("hero was checked above");
         hero.role = role;
         hero.slot = new_slot;
@@ -1592,15 +1571,12 @@ impl Game {
     }
 
     /// Puts the waiting commander on the frontline at `slot`, the
-    /// player's choice. Deployment is never optional, so a lack of supply
-    /// can't stop it: it takes what supply there is, up to its cost.
+    /// player's choice. Deployment costs no supply, so it's never blocked.
     fn place_commander(&mut self, player: PlayerId, slot: usize) {
         let state = &mut self.players[player];
         let Some(definition) = state.commander.take() else {
             return;
         };
-        let cost = (definition.summon_cost as u16).min(state.supply);
-        state.supply -= cost;
         let role = definition.first_frontline_role().unwrap_or(Role::Defender);
         let id = definition.id;
         state
@@ -2213,9 +2189,6 @@ impl Game {
                 if state.zone_len(*role) >= ZONE_CAPACITY {
                     return Err(GameError::ZoneFull(*role));
                 }
-                if role.is_frontline() && state.supply < definition.summon_cost as u16 {
-                    return Err(GameError::InsufficientSupply);
-                }
             }
             AbilityEffect::Block { self_only } => {
                 let attack = self.pending_attack.expect("response was checked");
@@ -2366,9 +2339,6 @@ impl Game {
             .special_reserve
             .remove(&hero)
             .ok_or(GameError::UnknownHero(hero))?;
-        if role.is_frontline() {
-            state.supply -= definition.summon_cost as u16;
-        }
         state
             .field
             .push(HeroInstance::new(definition, role, slot, self.turn));
@@ -2642,7 +2612,7 @@ impl Game {
         }
         let hero = state.hero(hero_id).ok_or(GameError::UnknownHero(hero_id))?;
         if !hero.role.is_frontline()
-            || hero.status == HeroStatus::Purged
+            || hero.status != HeroStatus::Active
             || hero.definition.upkeep_cost == 0
         {
             return Err(GameError::InvalidTarget);
@@ -2671,14 +2641,15 @@ impl Game {
         Ok(())
     }
 
-    /// Pays every frontline hero's upkeep except the withheld ones, which
-    /// take a step of the shortage penalty: halved, then down, then purged.
+    /// Pays every active frontline hero's upkeep except the withheld ones,
+    /// which take a step of the shortage penalty: halved, then down, then
+    /// purged. Already-downed heroes consume no supply and owe nothing.
     fn pay_upkeep(&mut self, player_id: PlayerId, withheld: &[HeroId]) {
         let player = &mut self.players[player_id];
         for hero in player
             .field
             .iter_mut()
-            .filter(|hero| hero.role.is_frontline() && hero.status != HeroStatus::Purged)
+            .filter(|hero| hero.role.is_frontline() && hero.status == HeroStatus::Active)
         {
             let cost = hero.definition.upkeep_cost as u16;
             if !withheld.contains(&hero.definition.id) {

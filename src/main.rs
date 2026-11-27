@@ -2591,7 +2591,6 @@ fn HeroInspector(hero: HeroView) -> Element {
                         div { dt { "Defense" } dd { "{hero.defense}" small { "{defense_note}" } } }
                         div { dt { "Genome" } dd { "{genome_text}" } }
                         div { dt { "Status" } dd { "{status_text}" } }
-                        div { dt { "Summon cost" } dd { "{definition.summon_cost} supply" } }
                         div { dt { "Upkeep" } dd { "{definition.upkeep_cost} supply" } }
                         div { dt { "Production" } dd { "{definition.supply_production} supply" } }
                         if let Some(taunt) = taunt_text {
@@ -2728,7 +2727,6 @@ fn HandHero(hero: HandHeroView, active: bool, held: Option<Held>) -> Element {
             },
             div { class: "hand-hero-top",
                 span { "HERO" }
-                span { class: "hand-hero-cost", "{hero.definition.summon_cost} SUP" }
             }
             img {
                 class: "hand-hero-portrait",

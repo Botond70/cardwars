@@ -234,8 +234,7 @@ button { font: inherit; }
 @keyframes playable-sweep { from { background-position: 150% 0; } to { background-position: -100% 0; } }
 
 /* Heroes in hand */
-.hand-hero-top { width: 100%; display: flex; justify-content: space-between; color: #6e7769; font-size: 10px; }
-.hand-hero-cost { color: #8f7440; font-weight: 500; }
+.hand-hero-top { width: 100%; display: flex; color: #6e7769; font-size: 10px; }
 .hand-hero-portrait { width: 84px; height: 84px; flex: none; border: 2px solid rgba(38,63,46,.35); border-radius: 50%; object-fit: cover; cursor: zoom-in; transition: border-color .15s, box-shadow .15s; }
 .hand-hero-portrait:hover { border-color: #ac9253; box-shadow: 0 0 0 3px rgba(172,146,83,.25); }
 .hand-hero-name { max-width: 100%; color: #1d2b22; font: 600 16px/1.15 'Playfair Display', Georgia, serif; letter-spacing: 0; text-align: center; overflow-wrap: anywhere; }

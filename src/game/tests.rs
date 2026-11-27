@@ -284,6 +284,15 @@ fn summons_fill_slots_left_to_right_or_where_asked() {
     );
 }
 
+#[test]
+fn summoning_to_the_frontline_costs_no_supply() {
+    let mut game = start_game();
+    game.players[0].supply = 0;
+    to_main(&mut game);
+    game.summon_hero(0, 1, Role::Attacker, None).unwrap();
+    assert_eq!(game.supply(0), Some(0));
+}
+
 // -- Combat ----------------------------------------------------------------
 
 #[test]
@@ -975,19 +984,26 @@ fn withholding_is_only_for_a_shortage() {
 }
 
 #[test]
-fn unpaid_heroes_are_halved_then_downed_then_purged() {
+fn unpaid_heroes_are_halved_then_downed_then_exempt() {
     let mut game = start_game();
-    let mut frontline = take_hero(&mut game, 0, 1).with_supply(0, 1, 0);
+    let mut frontline = take_hero(&mut game, 0, 1).with_supply(1, 0);
     frontline.attack = 4;
     place(&mut game, 0, frontline, Role::Attacker, 0);
-    for expected in [Some(HeroStatus::Active), Some(HeroStatus::Down), None] {
+    for expected in [Some(HeroStatus::Active), Some(HeroStatus::Down)] {
         game.players[0].supply = 0;
         game.prepare_active_player();
         game.withhold_supply(0, 1).unwrap();
         game.settle_upkeep().unwrap();
         assert_eq!(game.hero_status(0, 1), expected);
     }
-    assert!(game.in_purgatory(0, 1));
+    // Once down, the hero owes no more upkeep: preparation no longer
+    // stalls on it, and it stays down instead of being purged by further
+    // shortage.
+    game.players[0].supply = 0;
+    game.prepare_active_player();
+    assert_eq!(game.withhold_supply(0, 1), Err(GameError::WrongPhase));
+    assert_eq!(game.hero_status(0, 1), Some(HeroStatus::Down));
+    assert!(!game.in_purgatory(0, 1));
 }
 
 // -- Rule 7 and §12: the commander ----------------------------------------------
@@ -1068,17 +1084,16 @@ fn commander_deploy_lets_the_player_pick_a_slot() {
 }
 
 #[test]
-fn forced_commander_deploys_even_without_supply() {
+fn commander_deploys_without_touching_supply() {
     let mut game = start_with(GameConfig {
         starting_hero_hand: 0,
         ..config()
     });
-    game.players[0].commander.as_mut().unwrap().summon_cost = 5;
     game.players[0].supply = 2;
     to_main(&mut game);
     game.deploy_commander(0, None).unwrap();
     assert!(game.commander_deployed(0));
-    assert_eq!(game.supply(0), Some(0));
+    assert_eq!(game.supply(0), Some(2));
 }
 
 #[test]
@@ -1530,7 +1545,7 @@ fn bundled_cards_reference_real_heroes() {
 
 #[test]
 fn yaml_deck_rejects_card_ids_missing_from_catalog() {
-    let cards_yaml = "heroes: [{id: 1, name: First, roles: [defender], attack: 1, defense: 1, genome: 1, summon_cost: 0, upkeep_cost: 0, supply_production: 0}, {id: 2, name: Second, roles: [defender], attack: 1, defense: 1, genome: 1, summon_cost: 0, upkeep_cost: 0, supply_production: 0}]";
+    let cards_yaml = "heroes: [{id: 1, name: First, roles: [defender], attack: 1, defense: 1, genome: 1, upkeep_cost: 0, supply_production: 0}, {id: 2, name: Second, roles: [defender], attack: 1, defense: 1, genome: 1, upkeep_cost: 0, supply_production: 0}]";
     let decks_yaml = "players: [{commander: 1, hero_ids: [1], card_ids: [999]}, {commander: 2, hero_ids: [2], card_ids: []}]";
 
     let error = Game::from_yaml_strs(cards_yaml, decks_yaml, config()).unwrap_err();
@@ -1542,7 +1557,7 @@ fn yaml_deck_rejects_card_ids_missing_from_catalog() {
 
 #[test]
 fn yaml_deck_requires_commander_to_be_in_hero_roster() {
-    let cards_yaml = "heroes: [{id: 1, name: First, roles: [defender], attack: 1, defense: 1, genome: 1, summon_cost: 0, upkeep_cost: 0, supply_production: 0}, {id: 2, name: Second, roles: [defender], attack: 1, defense: 1, genome: 1, summon_cost: 0, upkeep_cost: 0, supply_production: 0}]";
+    let cards_yaml = "heroes: [{id: 1, name: First, roles: [defender], attack: 1, defense: 1, genome: 1, upkeep_cost: 0, supply_production: 0}, {id: 2, name: Second, roles: [defender], attack: 1, defense: 1, genome: 1, upkeep_cost: 0, supply_production: 0}]";
     let decks_yaml = "players: [{commander: 1, hero_ids: [], card_ids: []}, {commander: 2, hero_ids: [2], card_ids: []}]";
 
     let error = Game::from_yaml_strs(cards_yaml, decks_yaml, config()).unwrap_err();

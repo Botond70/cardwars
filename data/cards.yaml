@@ -295,7 +295,6 @@ heroes:
     attack: 40
     defense: 36
     genome: 10
-    summon_cost: 5
     upkeep_cost: 5
     supply_production: 5
     passive: "Ha 1-nél több Hős van az ellenfél Frontvonalán minden hős után +4-gyel nő a támadópontja és a védekezőpontja."
@@ -310,7 +309,6 @@ heroes:
     attack: 14
     defense: 10
     genome: 4
-    summon_cost: 1
     upkeep_cost: 1
     supply_production: 0
     passive: "Ha Tristan Saphiremore/Rose Rubillion/William Amethorn/Luna Smaragon/Lana Smaragon/Chery Opalot Hősök közül legalább egy a pályán van a te oldaladon, akkor +4 Támadó pontot kap."
@@ -327,7 +325,6 @@ heroes:
     attack: 18
     defense: 12
     genome: 5
-    summon_cost: 1
     upkeep_cost: 1
     supply_production: 0
     passive: "Ha Down pozícióba vagy a temetőbe kerül Tristan Saphiremore/William Amethorn/Luna Smaragon/Lana Smaragon/Chery Opalot/Kano Obshole Hős egyike akkor +6 támadópontot kap."
@@ -340,7 +337,6 @@ heroes:
     attack: 12
     defense: 8
     genome: 3
-    summon_cost: 1
     upkeep_cost: 1
     supply_production: 0
     passive: "Körönként egyszer a vegyes pakliból keres egy felszerelés lapot."
@@ -354,7 +350,6 @@ heroes:
     attack: 10
     defense: 10
     genome: 3
-    summon_cost: 1
     upkeep_cost: 1
     supply_production: 0
     passive: "A csatatér minden fényesség szintje után +4 támadó és +1 Genomot kap."
@@ -367,7 +362,6 @@ heroes:
     attack: 36
     defense: 34
     genome: 8
-    summon_cost: 4
     upkeep_cost: 4
     supply_production: 3
   - id: 7
@@ -379,7 +373,6 @@ heroes:
     attack: 28
     defense: 18
     genome: 7
-    summon_cost: 3
     upkeep_cost: 3
     supply_production: 1 # "1+ ellátmány/kör"
     passive: "Ha egyedül van a Frontvonalon kap +5 védelmipontot."
@@ -394,7 +387,6 @@ heroes:
     attack: 14
     defense: 10
     genome: 6
-    summon_cost: 2
     upkeep_cost: 2
     supply_production: 0
     passive: "Ha támogató zónában van 2 Genomot felhasználva visszahozhat egy Hőst a Down pozícióból."
@@ -409,7 +401,6 @@ heroes:
     attack: 10
     defense: 20
     genome: 3
-    summon_cost: 2
     upkeep_cost: 2
     supply_production: 0
     passive: "Körönként egyszer visszatölti minden Hős Genomját 1-gyel."
@@ -425,7 +416,6 @@ heroes:
     attack: 10
     defense: 20
     genome: 4
-    summon_cost: 1
     upkeep_cost: 1
     supply_production: 0
   # A merchant, so both decks may hire him.
@@ -437,7 +427,6 @@ heroes:
     attack: 0
     defense: 6
     genome: 3
-    summon_cost: 0
     upkeep_cost: 0
     supply_production: 3
     passive: "Minden körben ad 3 ellátmányt."
@@ -452,7 +441,6 @@ heroes:
     attack: 26
     defense: 16
     genome: 6
-    summon_cost: 3
     upkeep_cost: 3
     supply_production: 0
     passive: "A támadását nem lehet elkerüli. Parancsnokként: minden legyőzött hős után +5 ellátmány."
@@ -467,7 +455,6 @@ heroes:
     attack: 6
     defense: 4
     genome: 3
-    summon_cost: 1
     upkeep_cost: 1
     supply_production: 0
     passive: "Ha elpusztít egy hőst a támadó/védekezőpontja +2-vel nő."
@@ -481,7 +468,6 @@ heroes:
     attack: 8
     defense: 4
     genome: 3
-    summon_cost: 1
     upkeep_cost: 1
     supply_production: 0
     passive: "Ha elpusztít egy hőst a támadó/védekezőpontja +2-vel nő. Ha a purgatóriumba kerül megidéz 2 Lidérc hőst."
@@ -495,7 +481,6 @@ heroes:
     attack: 4
     defense: 2
     genome: 3
-    summon_cost: 1
     upkeep_cost: 1
     supply_production: 0
     passive: "Ha elpusztít egy hőst a támadó/védekezőpontja +2-vel nő. Körönként egyszer: visszakever egy hőst a pakliba és ellátmányt kap."
@@ -510,7 +495,6 @@ heroes:
     attack: 6
     defense: 10
     genome: 3
-    summon_cost: 1
     upkeep_cost: 1
     supply_production: 0
     passive: "Ha elpusztít egy hőst a támadó/védekezőpontja +2-vel nő."
@@ -524,7 +508,6 @@ heroes:
     attack: 6
     defense: 4
     genome: 3
-    summon_cost: 1
     upkeep_cost: 1
     supply_production: 0
     passive: "Ha elpusztít egy hőst a támadó/védekezőpontja +2-vel nő. Támogató zónában lévő hősöket is támad."
@@ -539,7 +522,6 @@ heroes:
     attack: 16
     defense: 12
     genome: 4
-    summon_cost: 2
     upkeep_cost: 2
     supply_production: 0
     passive: "Megnöveli a pályán lévő Lidércek támadópontját +4-gyel."
@@ -553,7 +535,6 @@ heroes:
     attack: 20
     defense: 10
     genome: 4
-    summon_cost: 2
     upkeep_cost: 2
     supply_production: 0
     passive: "Képes egy felszerelést kikeresni a pakliból."
@@ -566,7 +547,6 @@ heroes:
     attack: 16
     defense: 24
     genome: 4
-    summon_cost: 2
     upkeep_cost: 2
     supply_production: 0
     passive: "Ha a pályára kerül csak őt lehet támadni."
@@ -583,7 +563,6 @@ special_heroes:
     attack: 50
     defense: 42
     genome: 8
-    summon_cost: 4
     upkeep_cost: 4
     supply_production: 0
     passive: "Amint megidézésre kerül ez a Hős vele együtt megidéződik 2 Giganto Brachius Hős is."
@@ -598,7 +577,6 @@ special_heroes:
     attack: 20
     defense: 20
     genome: 0
-    summon_cost: 0
     upkeep_cost: 0
     supply_production: 0
   - id: 52
@@ -608,7 +586,6 @@ special_heroes:
     attack: 20
     defense: 20
     genome: 0
-    summon_cost: 0
     upkeep_cost: 0
     supply_production: 0
   - id: 150
@@ -620,7 +597,6 @@ special_heroes:
     attack: 30
     defense: 16
     genome: 7
-    summon_cost: 3
     upkeep_cost: 3
     supply_production: 0
     passive: "A támadását nem lehet elkerülni."
@@ -634,7 +610,6 @@ special_heroes:
     attack: 30
     defense: 20
     genome: 8
-    summon_cost: 4
     upkeep_cost: 4
     supply_production: 0
     passive: "A támadását nem lehet elkerülni."
@@ -648,7 +623,6 @@ special_heroes:
     attack: 38
     defense: 28
     genome: 9
-    summon_cost: 4
     upkeep_cost: 4
     supply_production: 0
     passive: "A támadását nem lehet elkerülni."
@@ -662,7 +636,6 @@ special_heroes:
     attack: 54
     defense: 44
     genome: 10
-    summon_cost: 5
     upkeep_cost: 5
     supply_production: 0
     passive: "A támadását nem lehet elkerülni."

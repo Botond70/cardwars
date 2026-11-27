@@ -99,7 +99,6 @@ heroes:
 		attack: 2
 		defense: 4
 		genome: 2
-		summon_cost: 0
 		upkeep_cost: 1
 		supply_production: 1
 
