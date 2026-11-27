@@ -51,7 +51,7 @@ fn parse<T: DeserializeOwned>(bytes: &[u8]) -> T {
 }
 
 fn credentials(username: &str, password: &str) -> serde_json::Value {
-    serde_json::json!({ "username": username, "password": password })
+    serde_json::json!({ "username": username, "password": password, "passkey": "Goober12" })
 }
 
 async fn register(app: &Router, username: &str) -> AuthResponse {
@@ -111,6 +111,31 @@ async fn closed_registration_refuses_new_accounts() {
     let (status, body) = call(&app, "POST", "/api/register", None, Some(credentials("Turul", "correct horse"))).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(parse::<ErrorBody>(&body).error.contains("Registration is closed"));
+}
+
+#[tokio::test]
+async fn registration_needs_the_right_passkey() {
+    let app = app();
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/register",
+        None,
+        Some(serde_json::json!({ "username": "Turul", "password": "correct horse", "passkey": "wrong" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(parse::<ErrorBody>(&body).error.contains("passkey"));
+
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/api/register",
+        None,
+        Some(serde_json::json!({ "username": "Turul", "password": "correct horse" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a missing passkey defaults to empty, not accepted");
 }
 
 #[tokio::test]

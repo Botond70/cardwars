@@ -5,7 +5,7 @@
 //!
 //! | Method | Path               |    | Body → Response                      |
 //! |--------|--------------------|----|--------------------------------------|
-//! | POST   | `/api/register`    |    | `Credentials` → 201 `AuthResponse`   |
+//! | POST   | `/api/register`    |    | `Credentials` (+ passkey) → 201 `AuthResponse` |
 //! | POST   | `/api/login`       |    | `Credentials` → `AuthResponse`       |
 //! | POST   | `/api/logout`      | 🔒 | → 204                                |
 //! | GET    | `/api/me`          | 🔒 | → `UserProfile`                      |
@@ -53,6 +53,10 @@ use rand::Rng;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+
+/// Shared with whoever is allowed to self-register; anyone else's
+/// `POST /api/register` is refused regardless of the registration switch.
+const REGISTRATION_PASSKEY: &str = "Goober12";
 
 /// How long a login stays valid.
 pub const SESSION_SECONDS: i64 = 30 * 24 * 60 * 60;
@@ -474,6 +478,9 @@ async fn register(
             StatusCode::FORBIDDEN,
             "Registration is closed on this server. Log in or play as a guest.",
         ));
+    }
+    if credentials.passkey != REGISTRATION_PASSKEY {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Wrong registration passkey."));
     }
     let username = credentials.username.trim().to_string();
     validate_username(&username).map_err(ApiError::bad_request)?;

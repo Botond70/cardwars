@@ -313,6 +313,7 @@ fn SeatPanel(
     let client = use_context::<Client>();
     let mut username = use_signal(String::new);
     let mut password = use_signal(String::new);
+    let mut passkey = use_signal(String::new);
     let mut mode = use_signal(|| FormMode::Login);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -327,6 +328,7 @@ fn SeatPanel(
             let credentials = Credentials {
                 username: username.peek().trim().to_string(),
                 password: password.peek().clone(),
+                passkey: passkey.peek().clone(),
             };
             let registering = *mode.peek() == FormMode::Register;
             if registering {
@@ -368,6 +370,7 @@ fn SeatPanel(
                 match outcome {
                     Ok(account) => {
                         password.set(String::new());
+                        passkey.set(String::new());
                         let mut all = seats.write();
                         all[index].account = Some(account);
                         all[index].deck.get_or_insert(DeckChoice::Preset(index));
@@ -434,6 +437,7 @@ fn SeatPanel(
                 None => {
                     let registering = mode() == FormMode::Register;
                     let mut submit_key = submit.clone();
+                    let mut submit_passkey = submit.clone();
                     let mut submit_click = submit.clone();
                     rsx! {
                         div { class: "seat-tabs",
@@ -469,6 +473,22 @@ fn SeatPanel(
                                         submit_key();
                                     }
                                 },
+                            }
+                        }
+                        if registering {
+                            label { class: "seat-field",
+                                span { "REGISTRATION PASSKEY" }
+                                input {
+                                    r#type: "password",
+                                    autocomplete: "off",
+                                    value: "{passkey}",
+                                    oninput: move |event| passkey.set(event.value()),
+                                    onkeydown: move |event| {
+                                        if event.key() == Key::Enter {
+                                            submit_passkey();
+                                        }
+                                    },
+                                }
                             }
                         }
                         button {

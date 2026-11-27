@@ -23,11 +23,14 @@ pub const HERO_DECK_MIN: usize = 5;
 pub const HERO_DECK_MAX: usize = 15;
 pub const SPECIAL_DECK_MAX: usize = 15;
 
-/// Body of `POST /api/register` and `POST /api/login`.
+/// Body of `POST /api/register` and `POST /api/login`. `passkey` is only
+/// checked on registration; login ignores it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Credentials {
     pub username: String,
     pub password: String,
+    #[serde(default)]
+    pub passkey: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

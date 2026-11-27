@@ -69,7 +69,8 @@ async fn register(app: &Router, username: &str) -> String {
                 .body(Body::from(
                     serde_json::to_vec(&serde_json::json!({
                         "username": username,
-                        "password": "correct horse"
+                        "password": "correct horse",
+                        "passkey": "Goober12"
                     }))
                     .unwrap(),
                 ))
