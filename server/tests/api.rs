@@ -200,6 +200,16 @@ async fn custom_decks_are_private_and_checked() {
     assert_eq!(parse::<ErrorBody>(&body).error, "Unknown card 9999.");
 
     let path = format!("/api/decks/{}", saved.id);
+    let mut renamed = knight_deck();
+    renamed.name = "My knights, reworked".into();
+    let (status, _) = call(&app, "PUT", &path, Some(&bob.token), Some(renamed.clone())).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "bob can't update alice's deck");
+    let (status, body) = call(&app, "PUT", &path, Some(&alice.token), Some(renamed.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(parse::<SavedDeck>(&body).deck, renamed);
+    let (_, body) = call(&app, "GET", "/api/decks", Some(&alice.token), NO_BODY).await;
+    assert_eq!(parse::<Vec<SavedDeck>>(&body), vec![SavedDeck { id: saved.id, deck: renamed }]);
+
     let (status, _) = call(&app, "DELETE", &path, Some(&bob.token), NO_BODY).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "bob can't delete alice's deck");
     let (status, _) = call(&app, "DELETE", &path, Some(&alice.token), NO_BODY).await;

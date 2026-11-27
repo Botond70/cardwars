@@ -7,8 +7,8 @@
 
 use gemknight::game::{DeckList, Move};
 use gemknight_api::{
-    AuthResponse, Credentials, DeckChoiceBody, ErrorBody, MatchId, MatchInfo, MatchRecorded,
-    MatchReport, MatchUpdate, MoveAccepted, MovePost, OpenMatch, SavedDeck,
+    AuthResponse, Credentials, DeckChoiceBody, DeckId, ErrorBody, MatchId, MatchInfo,
+    MatchRecorded, MatchReport, MatchUpdate, MoveAccepted, MovePost, OpenMatch, SavedDeck,
 };
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -75,6 +75,29 @@ impl Client {
     pub async fn decks(&self, token: &str) -> Result<Vec<SavedDeck>, String> {
         self.json(self.http.get(self.url("/api/decks")).bearer_auth(token))
             .await
+    }
+
+    pub async fn save_deck(&self, token: &str, deck: &DeckList) -> Result<SavedDeck, String> {
+        self.json(self.http.post(self.url("/api/decks")).bearer_auth(token).json(deck))
+            .await
+    }
+
+    pub async fn update_deck(
+        &self,
+        token: &str,
+        id: DeckId,
+        deck: &DeckList,
+    ) -> Result<SavedDeck, String> {
+        let url = self.url(&format!("/api/decks/{id}"));
+        self.json(self.http.put(url).bearer_auth(token).json(deck))
+            .await
+    }
+
+    pub async fn delete_deck(&self, token: &str, id: DeckId) -> Result<(), String> {
+        let url = self.url(&format!("/api/decks/{id}"));
+        self.send(self.http.delete(url).bearer_auth(token))
+            .await
+            .map(drop)
     }
 
     // -- Online matches --------------------------------------------------

@@ -11,6 +11,7 @@
 //! | GET    | `/api/me`          | 🔒 | → `UserProfile`                      |
 //! | GET    | `/api/decks`       | 🔒 | → `[SavedDeck]`                      |
 //! | POST   | `/api/decks`       | 🔒 | `DeckList` → 201 `SavedDeck`         |
+//! | PUT    | `/api/decks/{id}`  | 🔒 | `DeckList` → `SavedDeck`             |
 //! | DELETE | `/api/decks/{id}`  | 🔒 | → 204                                |
 //! | POST   | `/api/matches`     |    | `MatchReport<Move>` → 201 `MatchRecorded` |
 //!
@@ -45,7 +46,7 @@ use axum::extract::{FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use gemknight_api::{
     AuthResponse, Credentials, DeckId, DeckList, ErrorBody, MatchRecorded, MatchReport, SavedDeck,
@@ -477,7 +478,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/logout", post(logout))
         .route("/api/me", get(me))
         .route("/api/decks", get(list_decks).post(create_deck))
-        .route("/api/decks/{id}", delete(delete_deck))
+        .route("/api/decks/{id}", put(update_deck).delete(delete_deck))
         .route("/api/matches", post(report_match))
         .route("/api/games", post(games::create))
         .route("/api/games/open", get(games::list_open))
@@ -618,6 +619,27 @@ async fn create_deck(
     )?;
     let id = conn.last_insert_rowid();
     Ok((StatusCode::CREATED, Json(SavedDeck { id, deck })))
+}
+
+async fn update_deck(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<DeckId>,
+    Json(mut deck): Json<DeckList>,
+) -> ApiResult<Json<SavedDeck>> {
+    deck.name = deck.name.trim().to_string();
+    validate_deck_shape(&deck).map_err(ApiError::bad_request)?;
+    state.rules.check_deck(&deck).map_err(ApiError::bad_request)?;
+    let data = serde_json::to_string(&deck).map_err(ApiError::internal)?;
+    let conn = state.db();
+    let updated = conn.execute(
+        "UPDATE decks SET name = ?1, data = ?2 WHERE id = ?3 AND user_id = ?4",
+        params![deck.name, data, id, user.id],
+    )?;
+    if updated == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "No such deck."));
+    }
+    Ok(Json(SavedDeck { id, deck }))
 }
 
 async fn delete_deck(

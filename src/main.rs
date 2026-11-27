@@ -17,10 +17,12 @@ use gemknight::portraits::portrait_uri;
 use gemknight_api::{MatchId, MatchInfo, MatchReport, MatchStatus, MatchUpdate, SeatMove};
 use rand::Rng;
 
+mod deckbuilder;
 mod lobby;
 mod online;
 
-use lobby::{DemoNav, Lobby, LobbyMode, MatchSetup, OnlineMatch, Seat};
+use deckbuilder::DeckbuilderScreen;
+use lobby::{Account, DemoNav, Lobby, LobbyMode, MatchSetup, OnlineMatch, Seat};
 use online::Client;
 
 const CSS: &str = include_str!("style.css");
@@ -673,8 +675,9 @@ impl Table {
 /// Root: the lobby until a match is ready, then the table.
 #[component]
 fn App() -> Element {
-    use_context_provider(Client::from_env);
+    let client = use_context_provider(Client::from_env);
     let mut demo_nav = use_context_provider(|| Signal::new(None::<DemoNav>));
+    let mut deck_nav = use_context_provider(|| Signal::new(None::<String>));
     let presets = use_hook(|| {
         decks_from_yaml(&read_data("decks.yaml")).expect("bundled decks.yaml should be valid")
     });
@@ -696,6 +699,29 @@ fn App() -> Element {
         style { {CSS} }
         if let Some(nav) = demo_nav() {
             DemoScreen { nav, on_close: move |_| demo_nav.set(None) }
+        } else if let Some(token) = deck_nav() {
+            DeckbuilderScreen {
+                token: token.clone(),
+                on_close: move |_| {
+                    deck_nav.set(None);
+                    let client = client.clone();
+                    let token = token.clone();
+                    spawn(async move {
+                        let Ok(decks) = client.decks(&token).await else {
+                            return;
+                        };
+                        for mut seats in [seats, online_seats] {
+                            for seat in seats.write().iter_mut() {
+                                if seat.token().as_deref() == Some(token.as_str())
+                                    && let Some(Account::User { decks: saved, .. }) = &mut seat.account
+                                {
+                                    *saved = decks.clone();
+                                }
+                            }
+                        }
+                    });
+                },
+            }
         } else if let Some(setup) = current() {
             GameScreen {
                 key: "{match_number}",

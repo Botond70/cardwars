@@ -1676,6 +1676,35 @@ fn bundled_cards_reference_real_heroes() {
 }
 
 #[test]
+fn catalog_from_yaml_browses_the_bundled_cards() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cards_yaml = std::fs::read_to_string(root.join("data/cards.yaml")).unwrap();
+    let catalog = catalog_from_yaml(&cards_yaml).unwrap();
+
+    assert!(!catalog.heroes.is_empty());
+    assert!(!catalog.special_heroes.is_empty());
+    assert_eq!(
+        catalog.mixed_cards.len(),
+        catalog
+            .mixed_cards
+            .iter()
+            .map(|card| card.id)
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        "every mixed card keeps a distinct id"
+    );
+    let duel = catalog
+        .mixed_cards
+        .iter()
+        .find(|card| card.id == 4004)
+        .expect("Triagenoid is in the bundled items");
+    assert!(matches!(
+        duel.kind,
+        MixedCardKind::Item { effect: ItemEffect::Duel, .. }
+    ));
+}
+
+#[test]
 fn yaml_deck_rejects_card_ids_missing_from_catalog() {
     let cards_yaml = "heroes: [{id: 1, name: First, roles: [defender], attack: 1, defense: 1, genome: 1, upkeep_cost: 0, supply_production: 0}, {id: 2, name: Second, roles: [defender], attack: 1, defense: 1, genome: 1, upkeep_cost: 0, supply_production: 0}]";
     let decks_yaml = "players: [{commander: 1, hero_ids: [1], card_ids: [999]}, {commander: 2, hero_ids: [2], card_ids: []}]";

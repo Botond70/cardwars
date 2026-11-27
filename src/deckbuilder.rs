@@ -1,0 +1,517 @@
+//! The deckbuilder: a logged-in account's page for creating, editing and
+//! deleting custom decks, built from the card catalog and saved to the
+//! server (`gemknight-server`'s `/api/decks`), ready to pick later in the
+//! lobby next to the presets.
+
+use std::collections::HashMap;
+
+use dioxus::prelude::*;
+use gemknight::game::{
+    CardCatalog, CardId, DeckList, HeroDefinition, HeroId, MixedCard, MixedCardKind,
+    catalog_from_yaml,
+};
+use gemknight::portraits::portrait_uri;
+use gemknight_api::{
+    DeckId, HERO_DECK_MAX, MIXED_DECK_SIZE, SPECIAL_DECK_MAX, SavedDeck, validate_deck_shape,
+};
+
+use crate::online::Client;
+
+/// A deck under construction: the same shape as [`DeckList`], but with card
+/// copies tallied by id instead of repeated, so a stepper can adjust one at
+/// a time.
+#[derive(Clone, Debug, PartialEq)]
+struct Draft {
+    /// `Some` while editing an already-saved deck; `None` for a new one.
+    id: Option<DeckId>,
+    name: String,
+    commander: Option<HeroId>,
+    hero_ids: Vec<HeroId>,
+    special_hero_ids: Vec<HeroId>,
+    card_counts: HashMap<CardId, u32>,
+}
+
+impl Draft {
+    fn new() -> Self {
+        Self {
+            id: None,
+            name: String::new(),
+            commander: None,
+            hero_ids: Vec::new(),
+            special_hero_ids: Vec::new(),
+            card_counts: HashMap::new(),
+        }
+    }
+
+    fn from_saved(saved: &SavedDeck) -> Self {
+        let mut card_counts = HashMap::new();
+        for &id in &saved.deck.card_ids {
+            *card_counts.entry(id).or_insert(0) += 1;
+        }
+        Self {
+            id: Some(saved.id),
+            name: saved.deck.name.clone(),
+            commander: Some(saved.deck.commander),
+            hero_ids: saved.deck.hero_ids.clone(),
+            special_hero_ids: saved.deck.special_hero_ids.clone(),
+            card_counts,
+        }
+    }
+
+    fn card_total(&self) -> u32 {
+        self.card_counts.values().sum()
+    }
+
+    /// `None` only when no commander has been picked yet; every other shape
+    /// problem is left for [`validate_deck_shape`] to describe.
+    fn to_deck_list(&self) -> Option<DeckList> {
+        let mut card_ids = Vec::new();
+        for (&id, &count) in &self.card_counts {
+            card_ids.extend(std::iter::repeat_n(id, count as usize));
+        }
+        Some(DeckList {
+            name: self.name.trim().to_string(),
+            commander: self.commander?,
+            hero_ids: self.hero_ids.clone(),
+            special_hero_ids: self.special_hero_ids.clone(),
+            card_ids,
+        })
+    }
+}
+
+#[component]
+pub fn DeckbuilderScreen(token: String, on_close: EventHandler<()>) -> Element {
+    let client = use_context::<Client>();
+    let catalog = use_hook(|| {
+        catalog_from_yaml(&crate::read_data("cards.yaml"))
+            .expect("bundled cards.yaml should be valid")
+    });
+    let mut decks = use_signal(|| None::<Result<Vec<SavedDeck>, String>>);
+    let mut draft = use_signal(|| None::<Draft>);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+
+    use_future({
+        let client = client.clone();
+        let token = token.clone();
+        move || {
+            let client = client.clone();
+            let token = token.clone();
+            async move {
+                decks.set(Some(client.decks(&token).await));
+            }
+        }
+    });
+
+    let save = {
+        let client = client.clone();
+        let token = token.clone();
+        move |_: ()| {
+            let Some(deck) = draft.peek().as_ref().and_then(Draft::to_deck_list) else {
+                error.set(Some("Pick a commander first.".into()));
+                return;
+            };
+            if let Err(problem) = validate_deck_shape(&deck) {
+                error.set(Some(problem));
+                return;
+            }
+            let id = draft.peek().as_ref().and_then(|draft| draft.id);
+            let client = client.clone();
+            let token = token.clone();
+            busy.set(true);
+            error.set(None);
+            spawn(async move {
+                let saved = match id {
+                    Some(id) => client.update_deck(&token, id, &deck).await,
+                    None => client.save_deck(&token, &deck).await,
+                };
+                busy.set(false);
+                match saved {
+                    Ok(_) => {
+                        draft.set(None);
+                        decks.set(Some(client.decks(&token).await));
+                    }
+                    Err(problem) => error.set(Some(problem)),
+                }
+            });
+        }
+    };
+
+    let delete = {
+        let client = client.clone();
+        let token = token.clone();
+        move |id: DeckId| {
+            let client = client.clone();
+            let token = token.clone();
+            busy.set(true);
+            error.set(None);
+            spawn(async move {
+                let result = client.delete_deck(&token, id).await;
+                busy.set(false);
+                match result {
+                    Ok(()) => decks.set(Some(client.decks(&token).await)),
+                    Err(problem) => error.set(Some(problem)),
+                }
+            });
+        }
+    };
+
+    rsx! {
+        main { class: "page-shell",
+            crate::TopBar { div { class: "topbar-spacer" } }
+            section { class: "lobby",
+                div { class: "lobby-intro",
+                    h1 { "DECKS" }
+                    p { "Build your own decks from the full catalog, save them, then pick them from the lobby." }
+                }
+                if let Some(current) = draft() {
+                    DeckEditor {
+                        catalog: catalog.clone(),
+                        draft: current,
+                        on_change: move |updated| draft.set(Some(updated)),
+                        on_cancel: move |_| {
+                            draft.set(None);
+                            error.set(None);
+                        },
+                        on_save: save,
+                        busy: busy(),
+                        error: error(),
+                    }
+                } else {
+                    div { class: "deck-toolbar",
+                        button { class: "seat-button seat-secondary", onclick: move |_| on_close.call(()), "‹ CLOSE" }
+                        button {
+                            class: "seat-button",
+                            onclick: move |_| {
+                                error.set(None);
+                                draft.set(Some(Draft::new()));
+                            },
+                            "+ NEW DECK"
+                        }
+                    }
+                    match decks() {
+                        None => rsx! { p { class: "lobby-note", "Loading…" } },
+                        Some(Err(problem)) => rsx! { p { class: "lobby-error", "{problem}" } },
+                        Some(Ok(list)) if list.is_empty() => rsx! {
+                            p { class: "lobby-note", "No decks of your own yet." }
+                        },
+                        Some(Ok(list)) => rsx! {
+                            div { class: "deck-list",
+                                for saved in list {
+                                    {
+                                        let edit_target = saved.clone();
+                                        let delete_id = saved.id;
+                                        let mut delete = delete.clone();
+                                        rsx! {
+                                            div { key: "{saved.id}", class: "deck-row",
+                                                div { class: "deck-row-info",
+                                                    span { class: "deck-row-name", "{saved.deck.name}" }
+                                                    span { class: "deck-row-meta",
+                                                        "{saved.deck.hero_ids.len()} heroes · {saved.deck.special_hero_ids.len()} special · {saved.deck.card_ids.len()} cards"
+                                                    }
+                                                }
+                                                button {
+                                                    class: "seat-button match-button",
+                                                    onclick: move |_| {
+                                                        error.set(None);
+                                                        draft.set(Some(Draft::from_saved(&edit_target)));
+                                                    },
+                                                    "EDIT"
+                                                }
+                                                button {
+                                                    class: "seat-button seat-secondary match-button",
+                                                    disabled: busy(),
+                                                    onclick: move |_| delete(delete_id),
+                                                    "DELETE"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    }
+                    if let Some(text) = error() {
+                        p { class: "lobby-error", "{text}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn DeckEditor(
+    catalog: CardCatalog,
+    draft: Draft,
+    on_change: EventHandler<Draft>,
+    on_cancel: EventHandler<()>,
+    on_save: EventHandler<()>,
+    busy: bool,
+    error: Option<String>,
+) -> Element {
+    let toggle_hero = {
+        let draft = draft.clone();
+        move |id: HeroId| {
+            let mut next = draft.clone();
+            if let Some(pos) = next.hero_ids.iter().position(|&h| h == id) {
+                next.hero_ids.remove(pos);
+                if next.commander == Some(id) {
+                    next.commander = None;
+                }
+            } else if next.hero_ids.len() < HERO_DECK_MAX {
+                next.hero_ids.push(id);
+            }
+            on_change.call(next);
+        }
+    };
+    let set_commander = {
+        let draft = draft.clone();
+        move |id: HeroId| {
+            let mut next = draft.clone();
+            next.commander = Some(id);
+            on_change.call(next);
+        }
+    };
+    let toggle_special = {
+        let draft = draft.clone();
+        move |id: HeroId| {
+            let mut next = draft.clone();
+            if let Some(pos) = next.special_hero_ids.iter().position(|&h| h == id) {
+                next.special_hero_ids.remove(pos);
+            } else if next.special_hero_ids.len() < SPECIAL_DECK_MAX {
+                next.special_hero_ids.push(id);
+            }
+            on_change.call(next);
+        }
+    };
+    let adjust_card = {
+        let draft = draft.clone();
+        move |id: CardId, delta: i32| {
+            let mut next = draft.clone();
+            let total = next.card_total();
+            let count = next.card_counts.entry(id).or_insert(0);
+            if delta < 0 {
+                *count = count.saturating_sub(1);
+            } else if total < MIXED_DECK_SIZE as u32 {
+                *count += 1;
+            }
+            if *count == 0 {
+                next.card_counts.remove(&id);
+            }
+            on_change.call(next);
+        }
+    };
+    let set_name = {
+        let draft = draft.clone();
+        move |name: String| {
+            let mut next = draft.clone();
+            next.name = name;
+            on_change.call(next);
+        }
+    };
+
+    let card_total = draft.card_total();
+    let commander_name = draft
+        .commander
+        .and_then(|id| catalog.heroes.iter().find(|hero| hero.id == id))
+        .map(|hero| hero.name.clone());
+
+    rsx! {
+        div { class: "deck-editor",
+            label { class: "seat-field deck-editor-name",
+                span { "DECK NAME" }
+                input {
+                    r#type: "text",
+                    value: "{draft.name}",
+                    oninput: move |event| set_name(event.value()),
+                }
+            }
+
+            h2 { class: "deck-editor-heading",
+                "HEROES — {draft.hero_ids.len()}/{HERO_DECK_MAX}"
+                if let Some(name) = &commander_name {
+                    span { class: "deck-editor-commander", " · commander: {name}" }
+                } else {
+                    span { class: "deck-editor-commander deck-editor-warning", " · pick a commander" }
+                }
+            }
+            div { class: "pile-grid",
+                for hero in &catalog.heroes {
+                    {
+                        let hero = hero.clone();
+                        let selected = draft.hero_ids.contains(&hero.id);
+                        let is_commander = draft.commander == Some(hero.id);
+                        rsx! {
+                            HeroTile {
+                                key: "{hero.id}",
+                                hero,
+                                selected,
+                                is_commander,
+                                disabled: !selected && draft.hero_ids.len() >= HERO_DECK_MAX,
+                                show_star: true,
+                                onclick: toggle_hero.clone(),
+                                onstar: set_commander.clone(),
+                            }
+                        }
+                    }
+                }
+            }
+
+            h2 { class: "deck-editor-heading", "SPECIAL HEROES — {draft.special_hero_ids.len()}/{SPECIAL_DECK_MAX}" }
+            div { class: "pile-grid",
+                for hero in &catalog.special_heroes {
+                    {
+                        let hero = hero.clone();
+                        let selected = draft.special_hero_ids.contains(&hero.id);
+                        rsx! {
+                            HeroTile {
+                                key: "{hero.id}",
+                                hero,
+                                selected,
+                                is_commander: false,
+                                disabled: !selected && draft.special_hero_ids.len() >= SPECIAL_DECK_MAX,
+                                show_star: false,
+                                onclick: toggle_special.clone(),
+                                onstar: move |_| {},
+                            }
+                        }
+                    }
+                }
+            }
+
+            h2 {
+                class: "deck-editor-heading",
+                "MIXED CARDS — "
+                span {
+                    class: if card_total == MIXED_DECK_SIZE as u32 { "" } else { "deck-editor-warning" },
+                    "{card_total}/{MIXED_DECK_SIZE}"
+                }
+            }
+            div { class: "deck-card-rows",
+                for card in &catalog.mixed_cards {
+                    {
+                        let card = card.clone();
+                        let count = draft.card_counts.get(&card.id).copied().unwrap_or(0);
+                        rsx! {
+                            CardCountRow {
+                                key: "{card.id}",
+                                card,
+                                count,
+                                at_cap: card_total >= MIXED_DECK_SIZE as u32,
+                                on_dec: {
+                                    let adjust_card = adjust_card.clone();
+                                    move |id| adjust_card(id, -1)
+                                },
+                                on_inc: {
+                                    let adjust_card = adjust_card.clone();
+                                    move |id| adjust_card(id, 1)
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+
+            div { class: "deck-editor-actions",
+                button {
+                    class: "seat-button",
+                    disabled: busy,
+                    onclick: move |_| on_save.call(()),
+                    if busy { "SAVING…" } else { "SAVE DECK" }
+                }
+                button {
+                    class: "seat-button seat-secondary",
+                    disabled: busy,
+                    onclick: move |_| on_cancel.call(()),
+                    "CANCEL"
+                }
+            }
+            if let Some(text) = error {
+                p { class: "lobby-error", "{text}" }
+            }
+        }
+    }
+}
+
+#[component]
+fn HeroTile(
+    hero: HeroDefinition,
+    selected: bool,
+    is_commander: bool,
+    disabled: bool,
+    /// Only the main hero grid can name a commander.
+    show_star: bool,
+    onclick: EventHandler<HeroId>,
+    onstar: EventHandler<HeroId>,
+) -> Element {
+    let id = hero.id;
+    let class = if selected { "pile-tile deck-tile-selected" } else { "pile-tile" };
+    rsx! {
+        article {
+            class,
+            title: if hero.race.is_empty() { hero.name.clone() } else { format!("{} — {}", hero.name, hero.race) },
+            onclick: move |_| {
+                if selected || !disabled {
+                    onclick.call(id);
+                }
+            },
+            if selected && show_star {
+                button {
+                    class: "pile-tile-count deck-commander-star",
+                    title: "Make commander",
+                    onclick: move |event| {
+                        event.stop_propagation();
+                        onstar.call(id);
+                    },
+                    if is_commander { "★" } else { "☆" }
+                }
+            }
+            img { class: "pile-tile-portrait", src: portrait_uri(0, hero.id) }
+            span { class: "pile-tile-name", "{hero.name}" }
+            span { class: "deck-tile-stats", "{hero.attack}/{hero.defense}" }
+        }
+    }
+}
+
+#[component]
+fn CardCountRow(
+    card: MixedCard,
+    count: u32,
+    at_cap: bool,
+    on_dec: EventHandler<CardId>,
+    on_inc: EventHandler<CardId>,
+) -> Element {
+    let id = card.id;
+    let kind = match &card.kind {
+        MixedCardKind::Ability { genome_cost, .. } => format!("Ability · {genome_cost} genome"),
+        MixedCardKind::Item { reaction: true, .. } => "Item · reaction".to_string(),
+        MixedCardKind::Item { .. } => "Item".to_string(),
+        MixedCardKind::Equipment { attack_bonus, defense_bonus, .. } => {
+            format!("Equipment · {attack_bonus:+}/{defense_bonus:+}")
+        }
+    };
+    rsx! {
+        div { class: if count > 0 { "deck-card-row deck-card-row-active" } else { "deck-card-row" },
+            div { class: "deck-card-info",
+                span { class: "deck-card-name", "{card.name}" }
+                span { class: "deck-card-kind", "{kind}" }
+            }
+            div { class: "deck-card-stepper",
+                button {
+                    class: "seat-button seat-secondary stepper-button",
+                    disabled: count == 0,
+                    onclick: move |_| on_dec.call(id),
+                    "−"
+                }
+                span { class: "deck-card-count", "{count}" }
+                button {
+                    class: "seat-button seat-secondary stepper-button",
+                    disabled: at_cap,
+                    onclick: move |_| on_inc.call(id),
+                    "+"
+                }
+            }
+        }
+    }
+}

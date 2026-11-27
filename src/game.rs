@@ -451,6 +451,63 @@ pub fn decks_from_yaml(decks_yaml: &str) -> Result<Vec<DeckList>, GameError> {
         .map_err(|error| GameError::InvalidSetup(format!("invalid deck YAML: {error}")))
 }
 
+/// Every hero, special hero and mixed card a `cards.yaml` defines, for
+/// browsing (a deckbuilder, a card browser) without building a game.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CardCatalog {
+    pub heroes: Vec<HeroDefinition>,
+    pub special_heroes: Vec<HeroDefinition>,
+    pub mixed_cards: Vec<MixedCard>,
+}
+
+/// Parses a `cards.yaml` into its browsable catalog. Doesn't check for
+/// duplicate ids; building a game from the same file still catches those.
+pub fn catalog_from_yaml(cards_yaml: &str) -> Result<CardCatalog, GameError> {
+    let card_file: CardCatalogFile = serde_yaml::from_str(cards_yaml)
+        .map_err(|error| GameError::InvalidSetup(format!("invalid card YAML: {error}")))?;
+    let mixed_cards = card_file
+        .abilities
+        .into_iter()
+        .map(|card| MixedCard {
+            id: card.id,
+            catalog_id: card.id,
+            name: card.name,
+            text: card.text,
+            kind: MixedCardKind::Ability {
+                genome_cost: card.genome_cost,
+                effect: card.effect,
+                heroes: card.heroes,
+            },
+        })
+        .chain(card_file.items.into_iter().map(|card| MixedCard {
+            id: card.id,
+            catalog_id: card.id,
+            name: card.name,
+            text: card.text,
+            kind: MixedCardKind::Item {
+                effect: card.effect,
+                reaction: card.reaction,
+            },
+        }))
+        .chain(card_file.equipment.into_iter().map(|card| MixedCard {
+            id: card.id,
+            catalog_id: card.id,
+            name: card.name,
+            text: card.text,
+            kind: MixedCardKind::Equipment {
+                attack_bonus: card.attack_bonus,
+                defense_bonus: card.defense_bonus,
+                heroes: card.heroes,
+            },
+        }))
+        .collect();
+    Ok(CardCatalog {
+        heroes: card_file.heroes,
+        special_heroes: card_file.special_heroes,
+        mixed_cards,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameConfig {
     pub starting_supply: u16,

@@ -538,3 +538,31 @@ button { font: inherit; }
 .demo-move { padding: 3px 8px; border: none; background: transparent; color: #829087; font: 9px var(--mono); text-align: left; cursor: pointer; }
 .demo-move:hover { color: var(--brass); }
 .demo-move.done { color: #c9d0c4; }
+
+/* --- Deckbuilder ------------------------------------------------------------ */
+
+.deck-toolbar { width: min(900px, 100%); display: flex; justify-content: space-between; gap: 8px; }
+.deck-list { width: min(900px, 100%); display: flex; flex-direction: column; gap: 6px; }
+.deck-row { display: flex; align-items: center; gap: 10px; padding: 9px 14px; border: 1px solid var(--line); background: rgba(23,35,28,.76); }
+.deck-row-info { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.deck-row-name { color: #e7e2d4; font: 500 12px 'DM Sans', sans-serif; }
+.deck-row-meta { color: var(--muted); font: 9px var(--mono); letter-spacing: .5px; }
+.deck-editor { width: min(900px, 100%); display: flex; flex-direction: column; gap: 10px; }
+.deck-editor-name { max-width: 320px; }
+.deck-editor-heading { margin: 14px 0 0; color: var(--brass); font: 600 11px var(--mono); letter-spacing: 1px; }
+.deck-editor-commander { color: var(--muted); font-weight: 500; }
+.deck-editor-warning { color: #e0907f; }
+.deck-tile-selected { border-color: var(--brass); background: rgba(211,182,117,.14); }
+.deck-tile-stats { color: var(--muted); font: 9px var(--mono); }
+.deck-commander-star { background: transparent; border: none; color: var(--brass); cursor: pointer; font-size: 12px; padding: 0 5px; }
+.deck-card-rows { display: flex; flex-direction: column; gap: 4px; max-height: 420px; overflow-y: auto; border: 1px solid var(--line); padding: 8px; }
+.deck-card-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px; border-bottom: 1px solid rgba(211,182,117,.1); }
+.deck-card-row:last-child { border-bottom: none; }
+.deck-card-row-active { background: rgba(211,182,117,.08); }
+.deck-card-info { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.deck-card-name { color: #e7e2d4; font: 500 11px 'DM Sans', sans-serif; }
+.deck-card-kind { color: var(--muted); font: 9px var(--mono); letter-spacing: .4px; }
+.deck-card-stepper { display: flex; align-items: center; gap: 8px; flex: none; }
+.stepper-button { width: 26px; padding: 4px 0; text-align: center; }
+.deck-card-count { min-width: 18px; text-align: center; color: var(--brass); font: 600 11px var(--mono); }
+.deck-editor-actions { display: flex; gap: 8px; margin-top: 4px; }

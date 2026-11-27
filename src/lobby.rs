@@ -324,6 +324,7 @@ fn SeatPanel(
 ) -> Element {
     let client = use_context::<Client>();
     let mut demo_nav = use_context::<Signal<Option<DemoNav>>>();
+    let mut deck_nav = use_context::<Signal<Option<String>>>();
     let mut username = use_signal(String::new);
     let mut password = use_signal(String::new);
     let mut passkey = use_signal(String::new);
@@ -447,8 +448,16 @@ fn SeatPanel(
                         if let Some(token) = seat.token() {
                             button {
                                 class: "seat-button seat-secondary",
-                                onclick: move |_| demo_nav.set(Some(DemoNav::List(token.clone()))),
+                                onclick: {
+                                    let token = token.clone();
+                                    move |_| demo_nav.set(Some(DemoNav::List(token.clone())))
+                                },
                                 "MY DEMOS"
+                            }
+                            button {
+                                class: "seat-button seat-secondary",
+                                onclick: move |_| deck_nav.set(Some(token.clone())),
+                                "MY DECKS"
                             }
                         }
                         button { class: "seat-button seat-secondary", onclick: leave, "LOG OUT" }
