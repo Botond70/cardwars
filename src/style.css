@@ -509,9 +509,18 @@ button { font: inherit; }
 /* --- Demo list ------------------------------------------------------------ */
 
 .demo-list { width: min(620px, 100%); display: flex; flex-direction: column; gap: 6px; }
-.demo-list-row { display: flex; justify-content: space-between; padding: 9px 14px; border: 1px solid var(--line); background: rgba(23,35,28,.76); color: #c9d0c4; font: 500 11px var(--mono); letter-spacing: .4px; cursor: pointer; }
-.demo-list-row:hover { border-color: rgba(211,182,117,.5); color: var(--brass); }
+.demo-list-entry { display: flex; flex-direction: column; }
+.demo-list-row { display: flex; align-items: stretch; gap: 6px; }
+.demo-list-open { flex: 1; display: flex; justify-content: space-between; padding: 9px 14px; border: 1px solid var(--line); background: rgba(23,35,28,.76); color: #c9d0c4; font: 500 11px var(--mono); letter-spacing: .4px; cursor: pointer; }
+.demo-list-open:hover { border-color: rgba(211,182,117,.5); color: var(--brass); }
 .demo-list-outcome { color: var(--muted); }
+.demo-list-info-button { flex: none; width: 34px; border: 1px solid var(--line); background: rgba(23,35,28,.76); color: var(--muted); cursor: pointer; font-size: 13px; }
+.demo-list-info-button:hover { border-color: rgba(211,182,117,.5); color: var(--brass); }
+.demo-info-panel { padding: 8px 14px; border: 1px solid rgba(211,182,117,.2); border-top: none; background: rgba(12,25,18,.5); display: flex; flex-direction: column; gap: 4px; }
+.demo-info-date { margin: 0; color: var(--brass); font: 500 10px var(--mono); letter-spacing: .4px; }
+.demo-info-decks { display: flex; flex-direction: column; gap: 2px; }
+.demo-info-deck { color: #c9d0c4; font: 10px var(--mono); }
+.demo-info-deck strong { color: #e7e2d4; font-weight: 500; }
 
 /* --- Demo viewer ------------------------------------------------------------ */
 
@@ -534,6 +543,7 @@ button { font: inherit; }
 .demo-hero-name { color: #e4d4a9; font: 500 9px var(--mono); }
 .demo-hero-stats { color: var(--muted); font: 9px var(--mono); }
 .demo-counts { margin: 6px 0 0; color: var(--muted); font-size: 10px; }
+.demo-piles { margin: 8px 0 0; display: flex; flex-wrap: wrap; gap: 10px; }
 .demo-log { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; overflow: auto; border-top: 1px solid var(--line); padding-top: 8px; }
 .demo-move { padding: 3px 8px; border: none; background: transparent; color: #829087; font: 9px var(--mono); text-align: left; cursor: pointer; }
 .demo-move:hover { color: var(--brass); }

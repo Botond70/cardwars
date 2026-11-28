@@ -4,10 +4,10 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use gemknight::game::Move;
+use gemknight::game::{Move, data_fingerprint};
 use gemknight_api::{
-    AuthResponse, DeckList, ErrorBody, MatchInfo, MatchRecorded, MatchReport, MatchStatus, MatchUpdate,
-    SavedDeck, SeatMove, UserProfile,
+    AuthResponse, DeckList, DeckValidity, ErrorBody, LimitKind, LimitViolation, MatchInfo,
+    MatchRecorded, MatchReport, MatchStatus, MatchUpdate, SavedDeck, SeatMove, UserProfile,
 };
 use gemknight_server::{AppState, Rules, open_memory_db, router};
 use http_body_util::BodyExt;
@@ -15,12 +15,12 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tower::ServiceExt;
 
+const CARDS: &str = include_str!("../../data/cards.yaml");
+const ABILITIES: &str = include_str!("../../data/abilities.yaml");
+const DECKS: &str = include_str!("../../data/decks.yaml");
+
 fn app() -> Router {
-    let rules = Rules::from_yaml(
-        include_str!("../../data/cards.yaml"),
-        include_str!("../../data/abilities.yaml"),
-    )
-    .unwrap();
+    let rules = Rules::from_yaml(CARDS, ABILITIES, DECKS).unwrap();
     router(AppState::new(open_memory_db().unwrap(), rules))
 }
 
@@ -106,11 +106,7 @@ async fn registration_rules() {
 
 #[tokio::test]
 async fn closed_registration_refuses_new_accounts() {
-    let rules = Rules::from_yaml(
-        include_str!("../../data/cards.yaml"),
-        include_str!("../../data/abilities.yaml"),
-    )
-    .unwrap();
+    let rules = Rules::from_yaml(CARDS, ABILITIES, DECKS).unwrap();
     let app = router(AppState::new(open_memory_db().unwrap(), rules).with_registration(false));
     let (status, body) = call(&app, "POST", "/api/register", None, Some(credentials("Turul", "correct horse"))).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -208,7 +204,21 @@ async fn custom_decks_are_private_and_checked() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(parse::<SavedDeck>(&body).deck, renamed);
     let (_, body) = call(&app, "GET", "/api/decks", Some(&alice.token), NO_BODY).await;
-    assert_eq!(parse::<Vec<SavedDeck>>(&body), vec![SavedDeck { id: saved.id, deck: renamed }]);
+    // 40 copies of card 2001 is over the standard 3-copy limit.
+    let validity = DeckValidity {
+        valid: false,
+        violations: vec![LimitViolation {
+            kind: LimitKind::Card,
+            id: 2001,
+            count: 40,
+            allowed: 3,
+        }],
+        data_version: data_fingerprint(&[CARDS, ABILITIES]),
+    };
+    assert_eq!(
+        parse::<Vec<SavedDeck>>(&body),
+        vec![SavedDeck { id: saved.id, deck: renamed, validity }]
+    );
 
     let (status, _) = call(&app, "DELETE", &path, Some(&bob.token), NO_BODY).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "bob can't delete alice's deck");

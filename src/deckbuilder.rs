@@ -8,11 +8,12 @@ use std::collections::HashMap;
 use dioxus::prelude::*;
 use gemknight::game::{
     CardCatalog, CardId, DeckList, HeroDefinition, HeroId, MixedCard, MixedCardKind,
-    catalog_from_yaml,
+    catalog_from_yaml, deck_limit_violations,
 };
 use gemknight::portraits::portrait_uri;
 use gemknight_api::{
-    DeckId, HERO_DECK_MAX, MIXED_DECK_SIZE, SPECIAL_DECK_MAX, SavedDeck, validate_deck_shape,
+    DeckId, HERO_DECK_MAX, LimitKind, LimitViolation, MIXED_DECK_SIZE, SPECIAL_DECK_MAX,
+    STANDARD_CARD_LIMIT, STANDARD_HERO_LIMIT, SavedDeck, validate_deck_shape,
 };
 
 use crate::online::Client;
@@ -62,19 +63,23 @@ impl Draft {
         self.card_counts.values().sum()
     }
 
-    /// `None` only when no commander has been picked yet; every other shape
-    /// problem is left for [`validate_deck_shape`] to describe.
-    fn to_deck_list(&self) -> Option<DeckList> {
+    fn card_ids(&self) -> Vec<CardId> {
         let mut card_ids = Vec::new();
         for (&id, &count) in &self.card_counts {
             card_ids.extend(std::iter::repeat_n(id, count as usize));
         }
+        card_ids
+    }
+
+    /// `None` only when no commander has been picked yet; every other shape
+    /// problem is left for [`validate_deck_shape`] to describe.
+    fn to_deck_list(&self) -> Option<DeckList> {
         Some(DeckList {
             name: self.name.trim().to_string(),
             commander: self.commander?,
             hero_ids: self.hero_ids.clone(),
             special_hero_ids: self.special_hero_ids.clone(),
-            card_ids,
+            card_ids: self.card_ids(),
         })
     }
 }
@@ -205,7 +210,12 @@ pub fn DeckbuilderScreen(token: String, on_close: EventHandler<()>) -> Element {
                                         rsx! {
                                             div { key: "{saved.id}", class: "deck-row",
                                                 div { class: "deck-row-info",
-                                                    span { class: "deck-row-name", "{saved.deck.name}" }
+                                                    span { class: "deck-row-name",
+                                                        "{saved.deck.name}"
+                                                        if !saved.validity.valid {
+                                                            span { class: "deck-editor-warning", " ⚠ INVALID" }
+                                                        }
+                                                    }
                                                     span { class: "deck-row-meta",
                                                         "{saved.deck.hero_ids.len()} heroes · {saved.deck.special_hero_ids.len()} special · {saved.deck.card_ids.len()} cards"
                                                     }
@@ -316,6 +326,31 @@ fn DeckEditor(
         .commander
         .and_then(|id| catalog.heroes.iter().find(|hero| hero.id == id))
         .map(|hero| hero.name.clone());
+    let probe = DeckList {
+        name: String::new(),
+        commander: 0,
+        hero_ids: draft.hero_ids.clone(),
+        special_hero_ids: draft.special_hero_ids.clone(),
+        card_ids: draft.card_ids(),
+    };
+    let violations = deck_limit_violations(&catalog, &probe);
+    let violation_text = |violation: &LimitViolation| {
+        let name = match violation.kind {
+            LimitKind::Card => catalog
+                .mixed_cards
+                .iter()
+                .find(|card| card.catalog_id == violation.id)
+                .map(|card| card.name.as_str()),
+            LimitKind::Hero => catalog.heroes.iter().find(|hero| hero.id == violation.id).map(|hero| hero.name.as_str()),
+            LimitKind::SpecialHero => catalog
+                .special_heroes
+                .iter()
+                .find(|hero| hero.id == violation.id)
+                .map(|hero| hero.name.as_str()),
+        }
+        .unwrap_or("Unknown");
+        format!("{name} ×{} (max {})", violation.count, violation.allowed)
+    };
 
     rsx! {
         div { class: "deck-editor",
@@ -413,6 +448,15 @@ fn DeckEditor(
                 }
             }
 
+            if !violations.is_empty() {
+                div { class: "lobby-error",
+                    "⚠ Over the standard limit — this deck will still save, but can't be used online:"
+                    for violation in &violations {
+                        div { "{violation_text(violation)}" }
+                    }
+                }
+            }
+
             div { class: "deck-editor-actions",
                 button {
                     class: "seat-button",
@@ -446,6 +490,7 @@ fn HeroTile(
     onstar: EventHandler<HeroId>,
 ) -> Element {
     let id = hero.id;
+    let banned = hero.limit >= STANDARD_HERO_LIMIT;
     let class = if selected { "pile-tile deck-tile-selected" } else { "pile-tile" };
     rsx! {
         article {
@@ -468,7 +513,12 @@ fn HeroTile(
                 }
             }
             img { class: "pile-tile-portrait", src: portrait_uri(0, hero.id) }
-            span { class: "pile-tile-name", "{hero.name}" }
+            span { class: "pile-tile-name",
+                "{hero.name}"
+                if banned {
+                    span { class: "deck-editor-warning", " · BANNED" }
+                }
+            }
             span { class: "deck-tile-stats", "{hero.attack}/{hero.defense}" }
         }
     }
@@ -491,10 +541,18 @@ fn CardCountRow(
             format!("Equipment · {attack_bonus:+}/{defense_bonus:+}")
         }
     };
+    let allowed = STANDARD_CARD_LIMIT.saturating_sub(card.limit);
     rsx! {
         div { class: if count > 0 { "deck-card-row deck-card-row-active" } else { "deck-card-row" },
             div { class: "deck-card-info",
-                span { class: "deck-card-name", "{card.name}" }
+                span { class: "deck-card-name",
+                    "{card.name}"
+                    if allowed == 0 {
+                        span { class: "deck-editor-warning", " · BANNED" }
+                    } else if allowed < STANDARD_CARD_LIMIT {
+                        span { class: "deck-editor-warning", " · LIMIT {allowed}" }
+                    }
+                }
                 span { class: "deck-card-kind", "{kind}" }
             }
             div { class: "deck-card-stepper",

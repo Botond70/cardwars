@@ -120,15 +120,21 @@ pub struct Rules {
     abilities: hero_abilities::Catalog,
     /// See [`gemknight::game::data_fingerprint`].
     data_version: u64,
+    /// The built-in decks, exempt from the per-card copy limit (they're
+    /// curated content, not a player's own build).
+    presets: Vec<DeckList>,
 }
 
 impl Rules {
-    pub fn from_yaml(cards_yaml: &str, abilities_yaml: &str) -> Result<Self, String> {
+    pub fn from_yaml(cards_yaml: &str, abilities_yaml: &str, decks_yaml: &str) -> Result<Self, String> {
+        let presets = gemknight::game::decks_from_yaml(decks_yaml)
+            .map_err(|error| format!("invalid deck YAML: {error:?}"))?;
         Ok(Self {
             catalog: Catalog::from_yaml(cards_yaml)?,
             cards_yaml: cards_yaml.to_string(),
             abilities: hero_abilities::parse_catalog(abilities_yaml)?,
             data_version: data_fingerprint(&[cards_yaml, abilities_yaml]),
+            presets,
         })
     }
 
@@ -136,6 +142,54 @@ impl Rules {
     pub(crate) fn check_deck(&self, deck: &DeckList) -> Result<(), String> {
         validate_deck_shape(deck)?;
         self.catalog.check(deck)
+    }
+
+    /// Cards, heroes and special heroes over their copy limit, or none for
+    /// a preset deck (always exempt) or one with no violations.
+    fn limit_violations_for(&self, deck: &DeckList) -> Vec<gemknight_api::LimitViolation> {
+        if self.presets.contains(deck) {
+            return Vec::new();
+        }
+        self.catalog.deck_limit_violations(deck)
+    }
+
+    /// Whether `deck` is legal to play, always checked fresh against the
+    /// current card data so it can never report a stale answer.
+    pub(crate) fn deck_validity(&self, deck: &DeckList) -> gemknight_api::DeckValidity {
+        let violations = self.limit_violations_for(deck);
+        gemknight_api::DeckValidity {
+            valid: violations.is_empty(),
+            violations,
+            data_version: self.data_version,
+        }
+    }
+
+    /// The multiplayer gate: a deck must pass [`Rules::check_deck`] and
+    /// carry no copy-limit violations to host or join an online match.
+    pub(crate) fn validate_for_play(&self, deck: &DeckList) -> Result<(), String> {
+        self.check_deck(deck)?;
+        let violations = self.limit_violations_for(deck);
+        if violations.is_empty() {
+            return Ok(());
+        }
+        let text: Vec<String> = violations
+            .iter()
+            .map(|violation| {
+                let noun = match violation.kind {
+                    gemknight_api::LimitKind::Card => "card",
+                    gemknight_api::LimitKind::Hero => "hero",
+                    gemknight_api::LimitKind::SpecialHero => "special hero",
+                };
+                format!(
+                    "{noun} {} ({}/{} allowed)",
+                    violation.id, violation.count, violation.allowed
+                )
+            })
+            .collect();
+        Err(format!(
+            "This deck isn't legal to play online: {}.",
+            text.join(", ")
+        ))
     }
 
     /// Deals a game exactly as both clients will.
@@ -248,38 +302,58 @@ pub struct Catalog {
     heroes: HashSet<u32>,
     special_heroes: HashSet<u32>,
     cards: HashSet<u32>,
+    /// Mixed card id -> its `limit` field.
+    limits: HashMap<u32, u32>,
+    /// Hero id -> its `limit` field.
+    hero_limits: HashMap<u32, u32>,
+    /// Special hero id -> its `limit` field.
+    special_limits: HashMap<u32, u32>,
 }
 
 #[derive(Deserialize)]
 struct CatalogFile {
     #[serde(default)]
-    abilities: Vec<IdOnly>,
+    abilities: Vec<IdLimit>,
     #[serde(default)]
-    items: Vec<IdOnly>,
+    items: Vec<IdLimit>,
     #[serde(default)]
-    equipment: Vec<IdOnly>,
+    equipment: Vec<IdLimit>,
     #[serde(default)]
-    heroes: Vec<IdOnly>,
+    heroes: Vec<IdLimit>,
     #[serde(default)]
-    special_heroes: Vec<IdOnly>,
+    special_heroes: Vec<IdLimit>,
 }
 
 #[derive(Deserialize)]
-struct IdOnly {
+struct IdLimit {
     id: u32,
+    #[serde(default)]
+    limit: u32,
 }
 
 impl Catalog {
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
         let file: CatalogFile =
             serde_yaml::from_str(yaml).map_err(|error| format!("invalid card YAML: {error}"))?;
-        let ids = |entries: Vec<IdOnly>| entries.into_iter().map(|entry| entry.id);
+        let mixed_cards: Vec<&IdLimit> = file
+            .abilities
+            .iter()
+            .chain(file.items.iter())
+            .chain(file.equipment.iter())
+            .collect();
         Ok(Self {
-            heroes: ids(file.heroes).collect(),
-            special_heroes: ids(file.special_heroes).collect(),
-            cards: ids(file.abilities)
-                .chain(ids(file.items))
-                .chain(ids(file.equipment))
+            heroes: file.heroes.iter().map(|entry| entry.id).collect(),
+            special_heroes: file.special_heroes.iter().map(|entry| entry.id).collect(),
+            cards: mixed_cards.iter().map(|entry| entry.id).collect(),
+            limits: mixed_cards
+                .iter()
+                .map(|entry| (entry.id, entry.limit))
+                .collect(),
+            hero_limits: file.heroes.iter().map(|entry| (entry.id, entry.limit)).collect(),
+            special_limits: file
+                .special_heroes
+                .iter()
+                .map(|entry| (entry.id, entry.limit))
                 .collect(),
         })
     }
@@ -299,6 +373,21 @@ impl Catalog {
             return Err(format!("Unknown card {id}."));
         }
         Ok(())
+    }
+
+    fn deck_limit_violations(&self, deck: &DeckList) -> Vec<gemknight_api::LimitViolation> {
+        let mut violations = gemknight_api::deck_limit_violations(&self.limits, deck);
+        violations.extend(gemknight_api::hero_limit_violations(
+            &self.hero_limits,
+            &deck.hero_ids,
+            gemknight_api::LimitKind::Hero,
+        ));
+        violations.extend(gemknight_api::hero_limit_violations(
+            &self.special_limits,
+            &deck.special_hero_ids,
+            gemknight_api::LimitKind::SpecialHero,
+        ));
+        violations
     }
 }
 
@@ -587,8 +676,9 @@ async fn list_decks(
     let mut decks = Vec::new();
     for row in rows {
         let (id, data) = row?;
-        let deck = serde_json::from_str(&data).map_err(ApiError::internal)?;
-        decks.push(SavedDeck { id, deck });
+        let deck: DeckList = serde_json::from_str(&data).map_err(ApiError::internal)?;
+        let validity = state.rules.deck_validity(&deck);
+        decks.push(SavedDeck { id, deck, validity });
     }
     Ok(Json(decks))
 }
@@ -618,7 +708,8 @@ async fn create_deck(
         params![user.id, deck.name, data, now()],
     )?;
     let id = conn.last_insert_rowid();
-    Ok((StatusCode::CREATED, Json(SavedDeck { id, deck })))
+    let validity = state.rules.deck_validity(&deck);
+    Ok((StatusCode::CREATED, Json(SavedDeck { id, deck, validity })))
 }
 
 async fn update_deck(
@@ -639,7 +730,8 @@ async fn update_deck(
     if updated == 0 {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "No such deck."));
     }
-    Ok(Json(SavedDeck { id, deck }))
+    let validity = state.rules.deck_validity(&deck);
+    Ok(Json(SavedDeck { id, deck, validity }))
 }
 
 async fn delete_deck(

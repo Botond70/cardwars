@@ -35,6 +35,7 @@ fn card(id: CardId, kind: MixedCardKind) -> MixedCard {
         name: format!("Card {id}"),
         text: String::new(),
         kind,
+        limit: 0,
     }
 }
 

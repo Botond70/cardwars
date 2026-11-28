@@ -48,6 +48,9 @@ struct MatchRow {
     /// creation (online) or reported (hot-seat) time, not the server's
     /// current one, so an old demo still flags itself after a data update.
     data_version: u64,
+    /// The room's last update (unix seconds): when it finished, for a
+    /// finished match.
+    updated_at: i64,
 }
 
 impl MatchRow {
@@ -71,6 +74,7 @@ impl MatchRow {
             your_seat: seat,
             winner: self.winner,
             forfeit: self.forfeit,
+            finished_at: self.updated_at,
             data_version: self.data_version,
         }
     }
@@ -81,7 +85,7 @@ impl MatchRow {
 }
 
 const MATCH_COLUMNS: &str = "g.id, g.status, g.host_id, g.guest_id, h.username, u.username,
-     g.host_deck, g.guest_deck, g.seed, g.winner_seat, g.forfeit, g.data_version
+     g.host_deck, g.guest_deck, g.seed, g.winner_seat, g.forfeit, g.data_version, g.updated_at
      FROM games g JOIN users h ON h.id = g.host_id LEFT JOIN users u ON u.id = g.guest_id";
 
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MatchRow> {
@@ -98,6 +102,7 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MatchRow> {
         winner: row.get::<_, Option<i64>>(9)?.map(|seat| seat as usize),
         forfeit: row.get(10)?,
         data_version: row.get::<_, i64>(11)? as u64,
+        updated_at: row.get(12)?,
     })
 }
 
@@ -297,7 +302,7 @@ pub(crate) async fn create(
 ) -> ApiResult<(StatusCode, Json<MatchInfo>)> {
     state
         .rules
-        .check_deck(&body.deck)
+        .validate_for_play(&body.deck)
         .map_err(ApiError::bad_request)?;
     let conn = state.db();
     let waiting: i64 = conn.query_row(
@@ -331,7 +336,7 @@ pub(crate) async fn join(
 ) -> ApiResult<Json<MatchInfo>> {
     state
         .rules
-        .check_deck(&body.deck)
+        .validate_for_play(&body.deck)
         .map_err(ApiError::bad_request)?;
     let mut games = state.games();
     let conn = state.db();

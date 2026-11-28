@@ -7,11 +7,11 @@ use dioxus::desktop::{Config, WindowBuilder, use_window};
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use gemknight::game::{
-    AbilityEffect, Action, AttackView, CardId, DrawSource, Game, GameConfig, GameError,
+    AbilityEffect, Action, AttackView, CardId, DeckList, DrawSource, Game, GameConfig, GameError,
     HERO_DRAW_COST, HeroDefinition, HeroFlags, HeroId, HeroStatus, HeroTrait, ItemEffect,
     MixedCard, MixedCardKind, Phase, PlayerId, Role, TauntDirection, ZONE_CAPACITY,
 };
-use gemknight::game::{Move, data_fingerprint, decks_from_yaml};
+use gemknight::game::{Move, catalog_from_yaml, data_fingerprint, deck_limit_violations, decks_from_yaml};
 use gemknight::hero_abilities::Trigger;
 use gemknight::portraits::portrait_uri;
 use gemknight_api::{MatchId, MatchInfo, MatchReport, MatchStatus, MatchUpdate, SeatMove};
@@ -1474,6 +1474,47 @@ fn local_data_version() -> u64 {
     data_fingerprint(&[&read_data("cards.yaml"), &read_data("abilities.yaml")])
 }
 
+/// The bundled preset decks, exempt from the per-card copy limit — they're
+/// curated content, not a player's own build.
+fn bundled_presets() -> Vec<DeckList> {
+    decks_from_yaml(&read_data("decks.yaml")).unwrap_or_default()
+}
+
+/// Cards in `deck` over their copy limit under the current card data, or
+/// none if it matches one of the built-in presets.
+fn deck_legality_problems(deck: &DeckList) -> Vec<gemknight_api::LimitViolation> {
+    if bundled_presets().contains(deck) {
+        return Vec::new();
+    }
+    match catalog_from_yaml(&read_data("cards.yaml")) {
+        Ok(catalog) => deck_limit_violations(&catalog, deck),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// `YYYY-MM-DD HH:MM UTC`, for a unix timestamp. No date-formatting crate is
+/// in use elsewhere in the project, so this is small, manual UTC calendar
+/// math rather than a new dependency for one label.
+fn format_timestamp(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let time_of_day = secs.rem_euclid(86_400);
+    let (hour, minute) = (time_of_day / 3600, (time_of_day % 3600) / 60);
+
+    // Howard Hinnant's days-from-civil algorithm, run in reverse.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
+}
+
 /// Desktop reads the repository's `data/` at run time, so YAML edits apply
 /// without a rebuild.
 #[cfg(feature = "desktop")]
@@ -1559,6 +1600,7 @@ fn DemoScreen(nav: DemoNav, on_close: EventHandler<()>) -> Element {
 fn DemoList(token: String, on_open: EventHandler<MatchId>, on_close: EventHandler<()>) -> Element {
     let client = use_context::<Client>();
     let mut demos = use_signal(|| None::<Result<Vec<MatchInfo>, String>>);
+    let mut info_open = use_signal(|| None::<MatchId>);
     use_future(move || {
         let client = client.clone();
         let token = token.clone();
@@ -1593,16 +1635,31 @@ fn DemoList(token: String, on_open: EventHandler<MatchId>, on_close: EventHandle
                                     None => "?",
                                 };
                                 let stale = info.data_version != local_data_version();
+                                let showing_info = info_open() == Some(id);
                                 rsx! {
-                                    button {
-                                        key: "{id}",
-                                        class: "demo-list-row",
-                                        onclick: move |_| on_open.call(id),
-                                        span { "{you} vs {opponent}" }
-                                        span { class: "demo-list-outcome",
-                                            "{outcome}"
-                                            if info.forfeit { " · FORFEIT" }
-                                            if stale { " ⚠" }
+                                    div { key: "{id}", class: "demo-list-entry",
+                                        div { class: "demo-list-row",
+                                            button {
+                                                class: "demo-list-open",
+                                                onclick: move |_| on_open.call(id),
+                                                span { "{you} vs {opponent}" }
+                                                span { class: "demo-list-outcome",
+                                                    "{outcome}"
+                                                    if info.forfeit { " · FORFEIT" }
+                                                    if stale { " ⚠" }
+                                                }
+                                            }
+                                            button {
+                                                class: "demo-list-info-button",
+                                                title: "Preview decks and date",
+                                                onclick: move |_| {
+                                                    info_open.set(if showing_info { None } else { Some(id) });
+                                                },
+                                                "ⓘ"
+                                            }
+                                        }
+                                        if showing_info {
+                                            DemoInfoPanel { info: info.clone() }
                                         }
                                     }
                                 }
@@ -1610,6 +1667,37 @@ fn DemoList(token: String, on_open: EventHandler<MatchId>, on_close: EventHandle
                         }
                     }
                 },
+            }
+        }
+    }
+}
+
+/// The small preview a demo-list row's "ⓘ" button opens: when the match was
+/// played, and each side's deck.
+#[component]
+fn DemoInfoPanel(info: MatchInfo) -> Element {
+    rsx! {
+        div { class: "demo-info-panel",
+            p { class: "demo-info-date", "Played {format_timestamp(info.finished_at)}" }
+            div { class: "demo-info-decks",
+                for (name, deck) in info.players.iter().zip(info.decks.iter()) {
+                    {
+                        let player = name.clone().unwrap_or_else(|| "?".into());
+                        match deck {
+                            Some(deck) => rsx! {
+                                div { class: "demo-info-deck",
+                                    strong { "{player}: {deck.name}" }
+                                    span {
+                                        " — {deck.hero_ids.len()} heroes · {deck.special_hero_ids.len()} special · {deck.card_ids.len()} cards"
+                                    }
+                                }
+                            },
+                            None => rsx! {
+                                div { class: "demo-info-deck", strong { "{player}: ?" } }
+                            },
+                        }
+                    }
+                }
             }
         }
     }
@@ -1660,8 +1748,12 @@ fn DemoPlayer(update: MatchUpdate<Move>, on_back: EventHandler<()>) -> Element {
     let mut step = use_signal(|| 0usize);
     let mut playing = use_signal(|| false);
     let mut speed_ms = use_signal(|| 700u64);
+    let pile_open = use_signal(|| None::<(PlayerId, PileKind)>);
+    let inspected_hero = use_signal(|| None::<(PlayerId, HeroId)>);
+    let inspected_card = use_signal(|| None::<(PlayerId, MixedCard)>);
 
     let stale_data = info.data_version != local_data_version();
+    let legality = [deck_legality_problems(&decks.0), deck_legality_problems(&decks.1)];
     let outcome = info.winner.map(|winner| match info.forfeit {
         true => format!("{} forfeited · {} wins", names[1 - winner], names[winner]),
         false => format!("{} wins", names[winner]),
@@ -1729,6 +1821,23 @@ fn DemoPlayer(update: MatchUpdate<Move>, on_back: EventHandler<()>) -> Element {
                     "⚠ Replay diverged at move {index + 1}: the current rules no longer accept it ({error}). Later moves aren't shown."
                 }
             }
+            for (seat, violations) in legality.iter().enumerate() {
+                if !violations.is_empty() {
+                    p { class: "demo-warning",
+                        "⚠ {names[seat]}'s deck isn't legal under the current limits: "
+                        for violation in violations.iter() {
+                            {
+                                let noun = match violation.kind {
+                                    gemknight_api::LimitKind::Card => "card",
+                                    gemknight_api::LimitKind::Hero => "hero",
+                                    gemknight_api::LimitKind::SpecialHero => "special hero",
+                                };
+                                rsx! { "{noun} {violation.id} ×{violation.count} (max {violation.allowed}) " }
+                            }
+                        }
+                    }
+                }
+            }
             div { class: "demo-controls",
                 button { class: "seat-button seat-secondary", onclick: move |_| on_back.call(()), "‹ BACK" }
                 button {
@@ -1782,8 +1891,8 @@ fn DemoPlayer(update: MatchUpdate<Move>, on_back: EventHandler<()>) -> Element {
                 span { class: "demo-step-count", "MOVE {step()} / {total} · TURN {turn} · {phase_text}" }
             }
             div { class: "demo-board",
-                DemoSide { name: names[0].clone(), view: view0 }
-                DemoSide { name: names[1].clone(), view: view1 }
+                DemoSide { owner: 0, name: names[0].clone(), view: view0, pile_open, inspected_hero, inspected_card }
+                DemoSide { owner: 1, name: names[1].clone(), view: view1, pile_open, inspected_hero, inspected_card }
             }
             div { class: "demo-log",
                 for (index, entry) in moves.iter().enumerate() {
@@ -1798,14 +1907,54 @@ fn DemoPlayer(update: MatchUpdate<Move>, on_back: EventHandler<()>) -> Element {
                     }
                 }
             }
+            if let Some((owner, hero)) = inspected_hero() {
+                if let Some(view) = hero_view(&game, owner, hero, &ctx) {
+                    HeroInspector { hero: view }
+                }
+            }
+            if let Some((owner, card)) = inspected_card() {
+                CardInspector {
+                    card: CardView {
+                        effect: card_effect_text(&game, owner, &card.kind),
+                        owners: card_owners(&game, owner, &card.kind),
+                        playable: false,
+                        instant: None,
+                        card,
+                    },
+                }
+            }
         }
     }
 }
 
-/// One side of the demo board: supply, frontline, support and hand/pile
-/// counts. Read-only — no held state, no click-to-act.
+/// One side of the demo board: supply, frontline, support and the same
+/// openable piles the live board uses. Read-only — no held state, no
+/// click-to-act — but a finished match's piles are all fully revealed (not
+/// split into owner-private/public like live play, since there's no fairness
+/// to protect in a replay).
 #[component]
-fn DemoSide(name: String, view: PlayerView) -> Element {
+fn DemoSide(
+    owner: PlayerId,
+    name: String,
+    view: PlayerView,
+    mut pile_open: Signal<Option<(PlayerId, PileKind)>>,
+    mut inspected_hero: Signal<Option<(PlayerId, HeroId)>>,
+    mut inspected_card: Signal<Option<(PlayerId, MixedCard)>>,
+) -> Element {
+    let is_open = |kind: PileKind| *pile_open.read() == Some((owner, kind));
+    let mut toggle = move |kind: PileKind| {
+        let next = if *pile_open.peek() == Some((owner, kind)) {
+            None
+        } else {
+            Some((owner, kind))
+        };
+        pile_open.set(next);
+    };
+    let select = move |item: PileItem| match item {
+        PileItem::Hero(hero) => inspected_hero.set(Some((owner, hero.id))),
+        PileItem::Card(card) => inspected_card.set(Some((owner, card))),
+    };
+
     rsx! {
         div { class: "demo-side",
             h3 { "{name}" }
@@ -1837,10 +1986,32 @@ fn DemoSide(name: String, view: PlayerView) -> Element {
                     DemoHero { hero: commander.clone() }
                 }
             }
-            p { class: "demo-counts",
-                "Hand {view.hand.len()} · Hero hand {view.hero_hand.len()} · "
-                "Hero deck {view.hero_deck.count()} · Mixed deck {view.mixed_deck.count()} · "
-                "Specials {view.specials.count()} · Purgatórium {view.purgatory.count()}"
+            p { class: "demo-counts", "Hand {view.hand.len()} · Hero hand {view.hero_hand.len()}" }
+            div { class: "demo-piles",
+                Pile {
+                    owner, label: "SPECIAL", pile: view.specials, revealed: true,
+                    open: is_open(PileKind::Specials),
+                    on_toggle: move |_| toggle(PileKind::Specials),
+                    on_select: select,
+                }
+                Pile {
+                    owner, label: "HERO DECK", pile: view.hero_deck, revealed: true,
+                    open: is_open(PileKind::HeroDeck),
+                    on_toggle: move |_| toggle(PileKind::HeroDeck),
+                    on_select: select,
+                }
+                Pile {
+                    owner, label: "DECK", pile: view.mixed_deck, revealed: true,
+                    open: is_open(PileKind::MixedDeck),
+                    on_toggle: move |_| toggle(PileKind::MixedDeck),
+                    on_select: select,
+                }
+                Pile {
+                    owner, label: "PURGATORY", pile: view.purgatory, revealed: true,
+                    open: is_open(PileKind::Purgatory),
+                    on_toggle: move |_| toggle(PileKind::Purgatory),
+                    on_select: select,
+                }
             }
         }
     }
@@ -2340,6 +2511,11 @@ fn FieldRow(
     } else {
         "field-row"
     };
+    let select = move |item: PileItem| match item {
+        PileItem::Hero(hero) => table.inspect(owner, hero.id),
+        PileItem::Card(card) => table.inspect_card(owner, card),
+    };
+    let is_open = |kind: PileKind| *table.pile_open.read() == Some((owner, kind));
 
     rsx! {
         section { class: "{row_class}", aria_label: "{name} field",
@@ -2352,10 +2528,30 @@ fn FieldRow(
                     span { "SUPPLY " strong { "{view.supply}" } }
                     span { "HAND " strong { "{view.hand.len()}" } }
                     span { "HEROES " strong { "{view.hero_hand.len()}" } }
-                    Pile { owner, kind: PileKind::Specials, label: "SPECIAL", pile: view.specials, revealed: active }
-                    Pile { owner, kind: PileKind::HeroDeck, label: "HERO DECK", pile: view.hero_deck, revealed: active }
-                    Pile { owner, kind: PileKind::MixedDeck, label: "DECK", pile: view.mixed_deck, revealed: active }
-                    Pile { owner, kind: PileKind::Purgatory, label: "PURGATORY", pile: view.purgatory, revealed: true }
+                    Pile {
+                        owner, label: "SPECIAL", pile: view.specials, revealed: active,
+                        open: is_open(PileKind::Specials),
+                        on_toggle: move |_| table.toggle_pile(owner, PileKind::Specials),
+                        on_select: select,
+                    }
+                    Pile {
+                        owner, label: "HERO DECK", pile: view.hero_deck, revealed: active,
+                        open: is_open(PileKind::HeroDeck),
+                        on_toggle: move |_| table.toggle_pile(owner, PileKind::HeroDeck),
+                        on_select: select,
+                    }
+                    Pile {
+                        owner, label: "DECK", pile: view.mixed_deck, revealed: active,
+                        open: is_open(PileKind::MixedDeck),
+                        on_toggle: move |_| table.toggle_pile(owner, PileKind::MixedDeck),
+                        on_select: select,
+                    }
+                    Pile {
+                        owner, label: "PURGATORY", pile: view.purgatory, revealed: true,
+                        open: is_open(PileKind::Purgatory),
+                        on_toggle: move |_| table.toggle_pile(owner, PileKind::Purgatory),
+                        on_select: select,
+                    }
                 }
             }
             div { class: "player-board",
@@ -2388,11 +2584,19 @@ fn FieldRow(
 
 /// A pile nobody plays from directly: just a count, that opens into a
 /// [`PileViewer`] grid when clicked — for the owner's own private piles, or
-/// always for the public Purgatórium.
+/// always for the public Purgatórium. Driven by `open`/`on_toggle` rather
+/// than the live board's `Table` context, so a read-only viewer (the demo
+/// player) can supply its own, lighter state instead.
 #[component]
-fn Pile(owner: PlayerId, kind: PileKind, label: &'static str, pile: PileView, revealed: bool) -> Element {
-    let table = use_context::<Table>();
-    let open = *table.pile_open.read() == Some((owner, kind));
+fn Pile(
+    owner: PlayerId,
+    label: &'static str,
+    pile: PileView,
+    revealed: bool,
+    open: bool,
+    on_toggle: EventHandler<()>,
+    on_select: EventHandler<PileItem>,
+) -> Element {
     let class = if revealed {
         "pile-counter revealed"
     } else {
@@ -2404,13 +2608,13 @@ fn Pile(owner: PlayerId, kind: PileKind, label: &'static str, pile: PileView, re
             title: if revealed { "Click to open" } else { "Hidden" },
             onclick: move |_| {
                 if revealed {
-                    table.toggle_pile(owner, kind);
+                    on_toggle.call(());
                 }
             },
             "{label} " strong { "{pile.count()}" }
         }
         if open {
-            PileViewer { owner, label, pile }
+            PileViewer { owner, label, pile, on_close: on_toggle, on_select }
         }
     }
 }
@@ -2419,19 +2623,24 @@ fn Pile(owner: PlayerId, kind: PileKind, label: &'static str, pile: PileView, re
 /// ×N badge for extra copies, and opens the same full-screen zoom as a
 /// field/hand card when clicked.
 #[component]
-fn PileViewer(owner: PlayerId, label: &'static str, pile: PileView) -> Element {
-    let table = use_context::<Table>();
+fn PileViewer(
+    owner: PlayerId,
+    label: &'static str,
+    pile: PileView,
+    on_close: EventHandler<()>,
+    on_select: EventHandler<PileItem>,
+) -> Element {
     rsx! {
         div {
             class: "pile-viewer-backdrop",
-            onclick: move |_| table.close_pile(),
+            onclick: move |_| on_close.call(()),
             div { class: "pile-viewer", onclick: move |event| event.stop_propagation(),
                 div { class: "pile-viewer-head",
                     h2 { "{label} · {pile.count()}" }
                     button {
                         class: "dock-close inspector-close",
                         aria_label: "Close",
-                        onclick: move |_| table.close_pile(),
+                        onclick: move |_| on_close.call(()),
                         "×"
                     }
                 }
@@ -2440,7 +2649,7 @@ fn PileViewer(owner: PlayerId, label: &'static str, pile: PileView) -> Element {
                 } else {
                     div { class: "pile-grid",
                         for entry in pile.entries.clone() {
-                            PileTile { key: "{entry.item.id()}", owner, entry }
+                            PileTile { key: "{entry.item.id()}", owner, entry, on_select }
                         }
                     }
                 }
@@ -2451,15 +2660,11 @@ fn PileViewer(owner: PlayerId, label: &'static str, pile: PileView) -> Element {
 
 /// One hero or card inside a [`PileViewer`]'s grid.
 #[component]
-fn PileTile(owner: PlayerId, entry: PileEntry) -> Element {
-    let table = use_context::<Table>();
+fn PileTile(owner: PlayerId, entry: PileEntry, on_select: EventHandler<PileItem>) -> Element {
     rsx! {
         article {
             class: "pile-tile",
-            onclick: move |_| match &entry.item {
-                PileItem::Hero(hero) => table.inspect(owner, hero.id),
-                PileItem::Card(card) => table.inspect_card(owner, card.clone()),
-            },
+            onclick: move |_| on_select.call(entry.item.clone()),
             if entry.count > 1 {
                 span { class: "pile-tile-count", "×{entry.count}" }
             }

@@ -145,6 +145,10 @@ pub struct HeroDefinition {
     /// Passive ability text as printed on the card.
     #[serde(default)]
     pub passive: String,
+    /// How restricted this hero is in a deck: 0 means the standard
+    /// one-copy limit applies; see [`gemknight_api::hero_limit_violations`].
+    #[serde(default)]
+    pub limit: u32,
 }
 
 impl HeroDefinition {
@@ -165,6 +169,7 @@ impl HeroDefinition {
             taunt: None,
             traits: Vec::new(),
             passive: String::new(),
+            limit: 0,
         }
     }
 
@@ -368,6 +373,9 @@ pub struct MixedCard {
     /// Card text as printed.
     pub text: String,
     pub kind: MixedCardKind,
+    /// How restricted this card is in a deck: 0 means the standard limit
+    /// applies; see [`gemknight_api::deck_limit_violations`].
+    pub limit: u32,
 }
 
 impl MixedCard {
@@ -412,6 +420,8 @@ struct AbilityCardFile {
     effect: AbilityEffect,
     #[serde(default)]
     heroes: Vec<HeroId>,
+    #[serde(default)]
+    limit: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -423,6 +433,8 @@ struct ItemCardFile {
     effect: ItemEffect,
     #[serde(default)]
     reaction: bool,
+    #[serde(default)]
+    limit: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -435,6 +447,8 @@ struct EquipmentCardFile {
     defense_bonus: i8,
     #[serde(default)]
     heroes: Vec<HeroId>,
+    #[serde(default)]
+    limit: u32,
 }
 
 /// `decks.yaml`: the preset decks. Each entry is a [`DeckList`]; repeat a
@@ -449,6 +463,39 @@ pub fn decks_from_yaml(decks_yaml: &str) -> Result<Vec<DeckList>, GameError> {
     serde_yaml::from_str::<DeckFile>(decks_yaml)
         .map(|file| file.players)
         .map_err(|error| GameError::InvalidSetup(format!("invalid deck YAML: {error}")))
+}
+
+/// Cards, heroes and special heroes in `deck` over their copy limit, per
+/// `catalog`'s `limit` fields. Doesn't build a game, so it's safe to call
+/// on a deck that might not be legal to play.
+pub fn deck_limit_violations(
+    catalog: &CardCatalog,
+    deck: &DeckList,
+) -> Vec<gemknight_api::LimitViolation> {
+    let card_limits: HashMap<CardId, u32> = catalog
+        .mixed_cards
+        .iter()
+        .map(|card| (card.catalog_id, card.limit))
+        .collect();
+    let hero_limits: HashMap<HeroId, u32> =
+        catalog.heroes.iter().map(|hero| (hero.id, hero.limit)).collect();
+    let special_limits: HashMap<HeroId, u32> = catalog
+        .special_heroes
+        .iter()
+        .map(|hero| (hero.id, hero.limit))
+        .collect();
+    let mut violations = gemknight_api::deck_limit_violations(&card_limits, deck);
+    violations.extend(gemknight_api::hero_limit_violations(
+        &hero_limits,
+        &deck.hero_ids,
+        gemknight_api::LimitKind::Hero,
+    ));
+    violations.extend(gemknight_api::hero_limit_violations(
+        &special_limits,
+        &deck.special_hero_ids,
+        gemknight_api::LimitKind::SpecialHero,
+    ));
+    violations
 }
 
 /// Every hero, special hero and mixed card a `cards.yaml` defines, for
@@ -478,6 +525,7 @@ pub fn catalog_from_yaml(cards_yaml: &str) -> Result<CardCatalog, GameError> {
                 effect: card.effect,
                 heroes: card.heroes,
             },
+            limit: card.limit,
         })
         .chain(card_file.items.into_iter().map(|card| MixedCard {
             id: card.id,
@@ -488,6 +536,7 @@ pub fn catalog_from_yaml(cards_yaml: &str) -> Result<CardCatalog, GameError> {
                 effect: card.effect,
                 reaction: card.reaction,
             },
+            limit: card.limit,
         }))
         .chain(card_file.equipment.into_iter().map(|card| MixedCard {
             id: card.id,
@@ -499,6 +548,7 @@ pub fn catalog_from_yaml(cards_yaml: &str) -> Result<CardCatalog, GameError> {
                 defense_bonus: card.defense_bonus,
                 heroes: card.heroes,
             },
+            limit: card.limit,
         }))
         .collect();
     Ok(CardCatalog {
@@ -1167,6 +1217,7 @@ impl Game {
                         effect: card.effect,
                         heroes: card.heroes,
                     },
+                    limit: card.limit,
                 },
             )?;
         }
@@ -1182,6 +1233,7 @@ impl Game {
                         effect: card.effect,
                         reaction: card.reaction,
                     },
+                    limit: card.limit,
                 },
             )?;
         }
@@ -1198,6 +1250,7 @@ impl Game {
                         defense_bonus: card.defense_bonus,
                         heroes: card.heroes,
                     },
+                    limit: card.limit,
                 },
             )?;
         }

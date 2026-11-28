@@ -4,6 +4,8 @@
 //! Authenticated requests carry `Authorization: Bearer <token>`, where the
 //! token comes from [`AuthResponse`].
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 pub type HeroId = u32;
@@ -22,6 +24,17 @@ pub const MIXED_DECK_SIZE: usize = 40;
 pub const HERO_DECK_MIN: usize = 5;
 pub const HERO_DECK_MAX: usize = 15;
 pub const SPECIAL_DECK_MAX: usize = 15;
+
+/// Copies of a mixed card allowed in a deck when its `limit` field is 0.
+/// A card's `limit` field subtracts from this (a value equal to or above it
+/// bans the card outright); see [`deck_limit_violations`].
+pub const STANDARD_CARD_LIMIT: u32 = 3;
+
+/// Copies of a hero or special hero allowed in a deck when its `limit`
+/// field is 0 — a deck never runs two of the same hero. A `limit` of 1 (or
+/// more) bans it outright, the same way a mixed card's `limit` does; see
+/// [`hero_limit_violations`].
+pub const STANDARD_HERO_LIMIT: u32 = 1;
 
 /// Body of `POST /api/register` and `POST /api/login`. `passkey` is only
 /// checked on registration; login ignores it.
@@ -67,6 +80,91 @@ pub struct DeckList {
 pub struct SavedDeck {
     pub id: DeckId,
     pub deck: DeckList,
+    /// Always recomputed against the current card data when this is sent,
+    /// never read back from storage — so it can never go stale.
+    pub validity: DeckValidity,
+}
+
+/// What kind of thing a [`LimitViolation`] is over its limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitKind {
+    Card,
+    Hero,
+    SpecialHero,
+}
+
+/// A mixed card, hero or special hero over its copy limit in a deck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitViolation {
+    pub kind: LimitKind,
+    pub id: u32,
+    /// Copies actually in the deck.
+    pub count: u32,
+    /// Copies its `limit` field allows (0 if it's banned outright).
+    pub allowed: u32,
+}
+
+/// Whether a deck is legal to play, and what it was checked against.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeckValidity {
+    pub valid: bool,
+    /// Cards, heroes and special heroes over their copy limit; empty when
+    /// `valid`.
+    pub violations: Vec<LimitViolation>,
+    /// Fingerprint of the card data this was checked against; see
+    /// `gemknight::game::data_fingerprint`.
+    pub data_version: u64,
+}
+
+/// Tallies `ids` and reports every one of them over its limit: more copies
+/// than `standard` minus whatever `limits` says for that id (an id missing
+/// from `limits` is treated as unrestricted).
+fn tally_violations(
+    limits: &HashMap<u32, u32>,
+    ids: &[u32],
+    standard: u32,
+    kind: LimitKind,
+) -> Vec<LimitViolation> {
+    let mut counts: HashMap<u32, u32> = HashMap::new();
+    for &id in ids {
+        *counts.entry(id).or_default() += 1;
+    }
+    let mut violations: Vec<_> = counts
+        .into_iter()
+        .filter_map(|(id, count)| {
+            let limit = limits.get(&id).copied().unwrap_or(0);
+            let allowed = standard.saturating_sub(limit);
+            (count > allowed).then(|| LimitViolation {
+                kind,
+                id,
+                count,
+                allowed,
+            })
+        })
+        .collect();
+    violations.sort_by_key(|violation| violation.id);
+    violations
+}
+
+/// Cards in `deck` over their copy limit. `limits` maps a mixed card's
+/// catalog id to its `limit` field.
+pub fn deck_limit_violations(limits: &HashMap<CardId, u32>, deck: &DeckList) -> Vec<LimitViolation> {
+    tally_violations(limits, &deck.card_ids, STANDARD_CARD_LIMIT, LimitKind::Card)
+}
+
+/// Heroes or special heroes over their copy limit — under the standard
+/// limit of 1, this means either a hero appearing twice, or one banned
+/// outright by its `limit` field. `limits` maps a hero's id to its `limit`
+/// field, and `kind` says whether `ids` are a deck's `hero_ids` or
+/// `special_hero_ids` (the two are checked separately, so a hero and a
+/// special hero may share an id without colliding).
+pub fn hero_limit_violations(
+    limits: &HashMap<HeroId, u32>,
+    ids: &[HeroId],
+    kind: LimitKind,
+) -> Vec<LimitViolation> {
+    tally_violations(limits, ids, STANDARD_HERO_LIMIT, kind)
 }
 
 /// Body of `POST /api/matches`: a finished hot-seat game. Both players'
@@ -156,6 +254,9 @@ pub struct MatchInfo {
     pub winner: Option<usize>,
     /// The match ended because the loser gave up.
     pub forfeit: bool,
+    /// When the match finished (unix seconds); the room's creation time for
+    /// one still waiting or active.
+    pub finished_at: i64,
     /// Fingerprint of the card/ability data this match was dealt with.
     /// Live matches compare it against the player's own build so two
     /// tables with different card files don't drift apart; a finished
@@ -301,5 +402,78 @@ mod tests {
         let mut bad = deck;
         bad.card_ids.pop();
         assert!(validate_deck_shape(&bad).is_err());
+    }
+
+    #[test]
+    fn card_limit_violations() {
+        let mut deck = DeckList {
+            name: "Test".into(),
+            commander: 1,
+            hero_ids: vec![1],
+            special_hero_ids: vec![],
+            card_ids: vec![7, 7, 7, 8, 8, 8, 8, 8],
+        };
+        let limits = HashMap::from([(8, 1)]); // allowed = STANDARD_CARD_LIMIT(3) - 1 = 2
+        assert_eq!(
+            deck_limit_violations(&limits, &deck),
+            vec![LimitViolation {
+                kind: LimitKind::Card,
+                id: 8,
+                count: 5,
+                allowed: 2,
+            }]
+        );
+
+        // Unrestricted card right at the standard limit is fine.
+        deck.card_ids = vec![7; STANDARD_CARD_LIMIT as usize];
+        assert!(deck_limit_violations(&limits, &deck).is_empty());
+
+        // A card whose `limit` meets or exceeds the standard limit is banned.
+        let banned = HashMap::from([(9, STANDARD_CARD_LIMIT)]);
+        deck.card_ids = vec![9];
+        assert_eq!(
+            deck_limit_violations(&banned, &deck),
+            vec![LimitViolation {
+                kind: LimitKind::Card,
+                id: 9,
+                count: 1,
+                allowed: 0,
+            }]
+        );
+    }
+
+    #[test]
+    fn hero_limit_violations_checks() {
+        // A hero appearing twice is over the standard one-copy limit.
+        let limits = HashMap::new();
+        assert_eq!(
+            hero_limit_violations(&limits, &[1, 1, 2], LimitKind::Hero),
+            vec![LimitViolation {
+                kind: LimitKind::Hero,
+                id: 1,
+                count: 2,
+                allowed: 1,
+            }]
+        );
+
+        // A single copy is fine without a `limit`...
+        assert!(hero_limit_violations(&limits, &[1], LimitKind::Hero).is_empty());
+        // ...but not once its `limit` meets the standard limit of 1.
+        let banned = HashMap::from([(1, STANDARD_HERO_LIMIT)]);
+        assert_eq!(
+            hero_limit_violations(&banned, &[1], LimitKind::Hero),
+            vec![LimitViolation {
+                kind: LimitKind::Hero,
+                id: 1,
+                count: 1,
+                allowed: 0,
+            }]
+        );
+
+        // Hero and special-hero ids are tallied separately.
+        assert_eq!(
+            hero_limit_violations(&banned, &[1], LimitKind::SpecialHero)[0].kind,
+            LimitKind::SpecialHero
+        );
     }
 }

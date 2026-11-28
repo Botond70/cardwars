@@ -17,16 +17,17 @@ use tower::ServiceExt;
 
 const CARDS: &str = include_str!("../../data/cards.yaml");
 const ABILITIES: &str = include_str!("../../data/abilities.yaml");
+const DECKS: &str = include_str!("../../data/decks.yaml");
 
 fn app() -> Router {
     router(AppState::new(
         open_memory_db().unwrap(),
-        Rules::from_yaml(CARDS, ABILITIES).unwrap(),
+        Rules::from_yaml(CARDS, ABILITIES, DECKS).unwrap(),
     ))
 }
 
 fn presets() -> Vec<DeckList> {
-    decks_from_yaml(include_str!("../../data/decks.yaml")).unwrap()
+    decks_from_yaml(DECKS).unwrap()
 }
 
 async fn call(
@@ -258,4 +259,42 @@ async fn hosts_can_cancel_rooms_nobody_joined() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, body) = call(&app, "GET", "/api/games/open", &bob, NO_BODY).await;
     assert!(parse::<Vec<OpenMatch>>(&body).is_empty());
+}
+
+#[tokio::test]
+async fn over_limit_decks_are_refused_unless_they_are_a_preset() {
+    let app = app();
+    let alice = register(&app, "alice").await;
+    let bob = register(&app, "bob").await;
+
+    // The Lidércek preset itself is within the standard 3-copy limit, so it
+    // hosts fine on its own legitimate merits.
+    let preset = presets()[1].clone();
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/games",
+        &alice,
+        Some(DeckChoiceBody { deck: preset.clone() }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+
+    // A deck that isn't a preset and pushes a card over the limit (here:
+    // one more copy of 2101, one fewer of 4003 to keep the shape valid) is
+    // refused even though its total card count still checks out.
+    let mut over_limit = preset;
+    over_limit.name = "My own wraiths".into();
+    let first_4003 = over_limit.card_ids.iter().position(|&id| id == 4003).unwrap();
+    over_limit.card_ids[first_4003] = 2101;
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/games",
+        &bob,
+        Some(DeckChoiceBody { deck: over_limit }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{}", String::from_utf8_lossy(&body));
+    assert!(parse::<ErrorBody>(&body).error.contains("2101"));
 }

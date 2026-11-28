@@ -85,11 +85,13 @@ impl Seat {
             .map(|(index, deck)| (DeckChoice::Preset(index), deck.name.clone()))
             .collect();
         if let Some(Account::User { decks, .. }) = &self.account {
-            options.extend(
-                decks
-                    .iter()
-                    .map(|saved| (DeckChoice::Custom(saved.id), format!("★ {}", saved.deck.name))),
-            );
+            options.extend(decks.iter().map(|saved| {
+                let invalid = if saved.validity.valid { "" } else { " ⚠ invalid" };
+                (
+                    DeckChoice::Custom(saved.id),
+                    format!("★ {}{invalid}", saved.deck.name),
+                )
+            }));
         }
         options
     }

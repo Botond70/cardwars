@@ -16,22 +16,27 @@ players:
       4001, 4002, 4003, 4005, 4008, 4009,
     ]
 
-  # Lidércek: Leo Gulae commands the wraiths. Only 13 sample cards suit
-  # them, so the deck runs several copies of each.
+  # Lidércek: Leo Gulae commands the wraiths. 14 sample cards suit them, at
+  # up to 3 copies each (the standard limit from cards.yaml).
   - name: Lidércek
     commander: 101
     hero_ids: [101, 102, 103, 104, 105, 106, 107, 108, 109, 11]
     special_hero_ids: [150, 151, 152, 153]
     card_ids: [
-      2101, 2101, 2101, 2101,
-      2102, 2102, 2102, 2102,
-      2103, 2103, 2103,
+      # abilities (17)
+      2101, 2101, 2101,
+      2102, 2102, 2102,
+      2103, 2103,
       2104, 2104, 2104,
-      4003, 4003, 4003, 4003, 4003,
-      4005, 4005, 4005, 4005,
-      4009, 4009, 4009, 4009,
-      4007, 4007, 4007, 4007,
-      4008, 4008, 4008, 4008,
-      4006, 4006, 4006,
+      2105, 2105, 2105,
+      2106, 2106, 2106,
+      # items (23)
+      4003, 4003, 4003,
       4004, 4004,
+      4005, 4005, 4005,
+      4006, 4006, 4006,
+      4007, 4007, 4007,
+      4008, 4008, 4008,
+      4009, 4009, 4009,
+      4010, 4010, 4010,
     ]
