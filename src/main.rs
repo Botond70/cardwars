@@ -58,7 +58,7 @@ fn main() {
                 .with_menu(None)
                 .with_window(
                     WindowBuilder::new()
-                        .with_title("Card Wars")
+                        .with_title("Gemaevra - Card Wars")
                         // The OS title bar is replaced by our own slim top bar.
                         .with_decorations(false)
                         .with_maximized(true),
@@ -716,7 +716,7 @@ fn App() -> Element {
     });
 
     rsx! {
-        document::Title { "Card Wars" }
+        document::Title { "Gemaevra - Card Wars" }
         style { {CSS} }
         if let Some(nav) = demo_nav() {
             DemoScreen { nav, on_close: move |_| demo_nav.set(None) }
@@ -784,7 +784,7 @@ fn TopBar(children: Element) -> Element {
     rsx! {
         header {
             class: "topbar",
-            span { class: "wordmark", "CARD WARS" }
+            span { class: "wordmark", "GEMAEVRA - CARD WARS" }
             {children}
         }
     }
@@ -809,7 +809,7 @@ fn TopBar(children: Element) -> Element {
                 let window = window.clone();
                 move |_| window.toggle_maximized()
             },
-            span { class: "wordmark", "CARD WARS" }
+            span { class: "wordmark", "GEMAEVRA - CARD WARS" }
             {children}
             div {
                 class: "window-controls",

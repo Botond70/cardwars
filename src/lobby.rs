@@ -261,7 +261,7 @@ pub fn Lobby(
     rsx! {
         section { class: "lobby",
             div { class: "lobby-intro",
-                h1 { "CARD WARS" }
+                h1 { "GEMAEVRA - CARD WARS" }
                 p {
                     if online {
                         "Play someone on another computer: open a match, or join one."

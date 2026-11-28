@@ -1,4 +1,4 @@
-# Card Wars
+# Gemaevra - Card Wars
 
 A native desktop prototype built with Rust and Dioxus. The card model lives in the library, separate from the UI.
 

@@ -3,7 +3,7 @@ name = "gemknight"
 default_platform = "desktop"
 
 [web.app]
-title = "Card Wars"
+title = "Gemaevra - Card Wars"
 
 # `dx serve --platform web` forwards API calls to a local account server, so
 # the browser build talks to its own origin both in development and behind Caddy.
