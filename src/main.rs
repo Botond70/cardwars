@@ -58,7 +58,7 @@ fn main() {
                 .with_menu(None)
                 .with_window(
                     WindowBuilder::new()
-                        .with_title("Gemknight")
+                        .with_title("Card Wars")
                         // The OS title bar is replaced by our own slim top bar.
                         .with_decorations(false)
                         .with_maximized(true),
@@ -417,6 +417,8 @@ struct Table {
     pile_open: Signal<Option<(PlayerId, PileKind)>>,
     /// The hero card whose ability buttons are revealed: (owner, hero).
     open_abilities: Signal<Option<(PlayerId, HeroId)>>,
+    /// The hero card whose equipment-search picker is open: (owner, hero).
+    equipment_search_open: Signal<Option<(PlayerId, HeroId)>>,
     /// The finished game's result was sent (or skipped).
     reported: Signal<bool>,
     report_status: Signal<Option<String>>,
@@ -596,6 +598,20 @@ impl Table {
         self.open_abilities.set(next);
     }
 
+    fn toggle_equipment_search(mut self, owner: PlayerId, hero: HeroId) {
+        let next = if *self.equipment_search_open.peek() == Some((owner, hero)) {
+            None
+        } else {
+            Some((owner, hero))
+        };
+        self.equipment_search_open.set(next);
+    }
+
+    fn search_equipment(mut self, hero: HeroId, card: CardId) {
+        self.equipment_search_open.set(None);
+        self.act(Action::SearchEquipment { hero, card });
+    }
+
     /// Uses a hero ability straight away, or picks it up to choose a target.
     fn use_hero_ability(mut self, hero: HeroId, ability: usize, needs_target: bool) {
         if needs_target {
@@ -681,6 +697,11 @@ fn App() -> Element {
     let presets = use_hook(|| {
         decks_from_yaml(&read_data("decks.yaml")).expect("bundled decks.yaml should be valid")
     });
+    let heroes = use_hook(|| {
+        catalog_from_yaml(&read_data("cards.yaml"))
+            .map(|catalog| catalog.heroes)
+            .unwrap_or_default()
+    });
     let data_version = use_hook(local_data_version);
     let seats = use_signal(|| [Seat::default(), Seat::default()]);
     let online_seats = use_signal(|| [Seat::default(), Seat::default()]);
@@ -695,7 +716,7 @@ fn App() -> Element {
     });
 
     rsx! {
-        document::Title { "Gemknight" }
+        document::Title { "Card Wars" }
         style { {CSS} }
         if let Some(nav) = demo_nav() {
             DemoScreen { nav, on_close: move |_| demo_nav.set(None) }
@@ -741,6 +762,7 @@ fn App() -> Element {
                     mode,
                     data_version,
                     presets,
+                    heroes,
                     notice: notice(),
                     check: move |setup: MatchSetup| new_game(&setup).err(),
                     on_start: move |setup: MatchSetup| {
@@ -762,7 +784,7 @@ fn TopBar(children: Element) -> Element {
     rsx! {
         header {
             class: "topbar",
-            span { class: "wordmark", "GEMKNIGHT" }
+            span { class: "wordmark", "CARD WARS" }
             {children}
         }
     }
@@ -787,7 +809,7 @@ fn TopBar(children: Element) -> Element {
                 let window = window.clone();
                 move |_| window.toggle_maximized()
             },
-            span { class: "wordmark", "GEMKNIGHT" }
+            span { class: "wordmark", "CARD WARS" }
             {children}
             div {
                 class: "window-controls",
@@ -872,6 +894,7 @@ fn GameScreen(
     let card_inspect = use_signal(|| None::<(PlayerId, MixedCard)>);
     let pile_open = use_signal(|| None::<(PlayerId, PileKind)>);
     let open_abilities = use_signal(|| None::<(PlayerId, HeroId)>);
+    let equipment_search_open = use_signal(|| None::<(PlayerId, HeroId)>);
     let reported = use_signal(|| false);
     let mut report_status = use_signal(|| None::<String>);
     let online_signal = use_signal(|| online.clone());
@@ -895,6 +918,7 @@ fn GameScreen(
         card_inspect,
         pile_open,
         open_abilities,
+        equipment_search_open,
         reported,
         report_status,
         online: online_signal,
@@ -2153,6 +2177,10 @@ struct HeroView {
     under_attack: bool,
     /// This defender may taunt the pending attack.
     taunt_ready: bool,
+    /// `HeroTrait::SearchEquipmentPerTurn`'s fetchable equipment cards, by
+    /// catalog id and name; `None` if the hero lacks the trait, `Some([])`
+    /// if it's already used this turn or none remain.
+    search_equipment: Option<Vec<(CardId, String)>>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -2394,6 +2422,20 @@ fn hero_view(game: &Game, player: PlayerId, hero: HeroId, ctx: &ViewCtx) -> Opti
         })
         .collect();
     let defending = ctx.pending.is_some_and(|attack| attack.defender == player);
+    let search_equipment = definition
+        .has_trait(|t| matches!(t, HeroTrait::SearchEquipmentPerTurn))
+        .then(|| {
+            if game.can_search_equipment(player, hero) {
+                game.mixed_deck(player)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|card| matches!(card.kind, MixedCardKind::Equipment { .. }))
+                    .map(|card| (card.catalog_id, card.name))
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        });
     Some(HeroView {
         owner: player,
         commander: game.commander_id(player) == Some(hero),
@@ -2417,6 +2459,7 @@ fn hero_view(game: &Game, player: PlayerId, hero: HeroId, ctx: &ViewCtx) -> Opti
         }),
         under_attack: defending && ctx.pending.is_some_and(|attack| attack.target == hero),
         taunt_ready: defending && ctx.taunters.contains(&hero),
+        search_equipment,
         definition,
     })
 }
@@ -2968,6 +3011,7 @@ fn HeroCard(hero: HeroView, active: bool, held: Option<Held>, targets: Vec<Spot>
         || matches!(held, Some(Held::RoleChange { hero, .. }) if hero == id);
     let owner = hero.owner;
     let abilities_open = *table.open_abilities.read() == Some((owner, id));
+    let equipment_search_open = *table.equipment_search_open.read() == Some((owner, id));
     let pickable = active && hero.can_attack;
     let taunt_ready = hero.taunt_ready;
 
@@ -3129,7 +3173,7 @@ fn HeroCard(hero: HeroView, active: bool, held: Option<Held>, targets: Vec<Spot>
                     }
                 }
             }
-            if active && (hero.can_attack || !hero.role_options.is_empty()) {
+            if active && (hero.can_attack || !hero.role_options.is_empty() || hero.search_equipment.is_some()) {
                 div { class: "hero-actions",
                     if hero.can_attack {
                         button {
@@ -3139,6 +3183,22 @@ fn HeroCard(hero: HeroView, active: bool, held: Option<Held>, targets: Vec<Spot>
                                 table.toggle(Held::Hero(id));
                             },
                             "⚔ ATTACK"
+                        }
+                    }
+                    if let Some(candidates) = hero.search_equipment.clone() {
+                        button {
+                            class: "chip-button search-equipment-button",
+                            disabled: candidates.is_empty(),
+                            title: if candidates.is_empty() {
+                                "No equipment left to fetch, or already used this turn"
+                            } else {
+                                "Once per turn: fetch a chosen equipment card from your mixed deck"
+                            },
+                            onclick: move |event| {
+                                event.stop_propagation();
+                                table.toggle_equipment_search(owner, id);
+                            },
+                            "⚙ SEARCH EQUIPMENT"
                         }
                     }
                     for role in hero.role_options.clone() {
@@ -3162,6 +3222,29 @@ fn HeroCard(hero: HeroView, active: bool, held: Option<Held>, targets: Vec<Spot>
                             },
                             "→ {role_short(role)}"
                         }
+                    }
+                }
+            }
+            if equipment_search_open {
+                div {
+                    class: "search-equipment-popover",
+                    onclick: move |event| event.stop_propagation(),
+                    if let Some(candidates) = hero.search_equipment.clone()
+                        && !candidates.is_empty()
+                    {
+                        for (card, name) in candidates {
+                            button {
+                                key: "{card}",
+                                class: "chip-button",
+                                onclick: move |event| {
+                                    event.stop_propagation();
+                                    table.search_equipment(id, card);
+                                },
+                                "{name}"
+                            }
+                        }
+                    } else {
+                        p { "No equipment left to fetch." }
                     }
                 }
             }
@@ -3592,6 +3675,15 @@ fn EmptySlot(label: &'static str) -> Element {
 /// `hero_name` resolves a hero id to its name, for whatever source has the
 /// catalog — a live `Game` (see the call sites below) or, in the
 /// deckbuilder, the bundled `CardCatalog` directly.
+/// The heroes a card is restricted to; empty means archetype-independent
+/// (any hero, or an item anyone can play).
+fn card_hero_ids(kind: &MixedCardKind) -> &[HeroId] {
+    match kind {
+        MixedCardKind::Ability { heroes, .. } | MixedCardKind::Equipment { heroes, .. } => heroes,
+        MixedCardKind::Item { .. } => &[],
+    }
+}
+
 fn card_owners(kind: &MixedCardKind, hero_name: impl Fn(HeroId) -> Option<String>) -> Option<String> {
     let heroes = match kind {
         MixedCardKind::Ability { heroes, .. } | MixedCardKind::Equipment { heroes, .. } => heroes,
@@ -3752,6 +3844,15 @@ fn trait_text(t: &HeroTrait) -> String {
         ),
         HeroTrait::SummonWith { heroes } => {
             format!("Brings {} special hero(es) with it.", heroes.len())
+        }
+        HeroTrait::GrowthOnAllyDown { names, attack } => {
+            format!(
+                "{attack:+} ATK, permanently, whenever {} goes Down or to the Purgatórium.",
+                names.join(", ")
+            )
+        }
+        HeroTrait::SearchEquipmentPerTurn => {
+            "Once per turn, fetch a chosen equipment card from the mixed deck into your hand.".into()
         }
     }
 }

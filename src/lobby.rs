@@ -4,7 +4,7 @@
 //! one of their own.
 
 use dioxus::prelude::*;
-use gemknight::game::DeckList;
+use gemknight::game::{DeckList, HeroDefinition, HeroId};
 use rand::Rng;
 use gemknight_api::{
     AuthResponse, Credentials, DeckId, MatchId, MatchInfo, MatchStatus, OpenMatch, SavedDeck,
@@ -219,6 +219,8 @@ pub fn Lobby(
     /// Fingerprint of this computer's rules data, to compare with the server.
     data_version: u64,
     presets: Vec<DeckList>,
+    /// For naming commander candidates in the hot-seat picker below.
+    heroes: Vec<HeroDefinition>,
     /// Checks the setup can become a game; returns why not.
     check: Callback<MatchSetup, Option<String>>,
     on_start: EventHandler<MatchSetup>,
@@ -232,11 +234,34 @@ pub fn Lobby(
     let recorded = current.iter().all(|seat| seat.token().is_some());
     let online = mode() == LobbyMode::Online;
     let mut mode = mode;
+    // Hot-seat only: each seat's deck names a default commander, but the
+    // match itself is where the player actually settles on one.
+    let mut commander_picks = use_signal(|| [None::<HeroId>; 2]);
+    let hero_name = |id: HeroId| {
+        heroes
+            .iter()
+            .find(|hero| hero.id == id)
+            .map(|hero| hero.name.clone())
+            .unwrap_or_else(|| format!("#{id}"))
+    };
+    let with_commander_picks = {
+        let commander_picks = commander_picks();
+        move |mut setup: MatchSetup| {
+            for (index, deck) in setup.decks.iter_mut().enumerate() {
+                if let Some(pick) = commander_picks[index]
+                    && deck.hero_ids.contains(&pick)
+                {
+                    deck.commander = pick;
+                }
+            }
+            setup
+        }
+    };
 
     rsx! {
         section { class: "lobby",
             div { class: "lobby-intro",
-                h1 { "GEMKNIGHT" }
+                h1 { "CARD WARS" }
                 p {
                     if online {
                         "Play someone on another computer: open a match, or join one."
@@ -276,6 +301,45 @@ pub fn Lobby(
                     }
                 }
             }
+            if ready.is_ok() {
+                div { class: "lobby-commanders",
+                    for index in 0..2usize {
+                        {
+                            let deck = current[index]
+                                .deck_list(&presets)
+                                .filter(|deck| !deck.hero_ids.is_empty());
+                            match deck {
+                                Some(deck) => {
+                                    let picked = commander_picks()[index]
+                                        .filter(|id| deck.hero_ids.contains(id))
+                                        .unwrap_or(deck.commander);
+                                    rsx! {
+                                        label { class: "seat-field lobby-commander-field", key: "{index}",
+                                            span { "SEAT {index + 1} COMMANDER" }
+                                            select {
+                                                onchange: move |event| {
+                                                    if let Ok(id) = event.value().parse::<HeroId>() {
+                                                        commander_picks.write()[index] = Some(id);
+                                                    }
+                                                },
+                                                for hero_id in deck.hero_ids.clone() {
+                                                    option {
+                                                        key: "{hero_id}",
+                                                        value: "{hero_id}",
+                                                        selected: hero_id == picked,
+                                                        "{hero_name(hero_id)}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                None => rsx! {},
+                            }
+                        }
+                    }
+                }
+            }
             div { class: "lobby-start",
                 if both_seated && !recorded {
                     p { class: "lobby-note", "Guest games aren't recorded. Log in with both seats to save the result." }
@@ -285,7 +349,7 @@ pub fn Lobby(
                     disabled: ready.is_err(),
                     title: ready.as_ref().err().cloned().unwrap_or_default(),
                     onclick: move |_| {
-                        let Ok(setup) = match_setup(&seats.peek(), &presets) else {
+                        let Ok(setup) = match_setup(&seats.peek(), &presets).map(&with_commander_picks) else {
                             return;
                         };
                         match check(setup.clone()) {

@@ -1,6 +1,8 @@
-# Gemknight
+# Card Wars
 
 A native desktop prototype built with Rust and Dioxus. The card model lives in the library, separate from the UI.
+
+(The crate, binaries and `GEMKNIGHT_*` environment variables below keep their original `gemknight` name; only the game's own title changed.)
 
 ## Run
 

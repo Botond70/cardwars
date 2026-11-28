@@ -32,6 +32,10 @@ pub const COMMANDER_GRACE_TURNS: u32 = 2;
 /// Most cards a mixed hand may hold. Going over it (by a draw, or an
 /// effect) forces a discard down to this many before anything else.
 pub const MAX_HAND_SIZE: usize = 7;
+/// Sentinel pushed to `used_abilities` for `HeroTrait::SearchEquipmentPerTurn`,
+/// which isn't a `hero_abilities.yaml` ability but reuses the same
+/// once-per-turn bookkeeping.
+const SEARCH_EQUIPMENT: &str = "search_equipment";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -106,6 +110,12 @@ pub enum HeroTrait {
     AloneDefense { amount: i8 },
     /// Extra attack while any of the named heroes is on its side.
     WithAlliesAttack { names: Vec<String>, amount: i8 },
+    /// Permanently gains attack every time a named ally goes Down or is
+    /// purged to the Purgatórium.
+    GrowthOnAllyDown { names: Vec<String>, attack: i8 },
+    /// Once each of its owner's turns, may fetch a chosen equipment card
+    /// from the mixed deck straight into the hand, at no cost.
+    SearchEquipmentPerTurn,
     /// Per enemy frontline hero, once there are at least `min` of them.
     PerEnemyFrontline {
         #[serde(default)]
@@ -137,6 +147,10 @@ pub struct HeroDefinition {
     pub class: String,
     #[serde(default)]
     pub rank: String,
+    /// The faction/synergy group it belongs to, e.g. "Lovagrend" or
+    /// "Lidércek". Empty means archetype-independent.
+    #[serde(default)]
+    pub archetype: String,
     /// The taunt arrow; only matters while the hero is a defender.
     #[serde(default)]
     pub taunt: Option<TauntDirection>,
@@ -166,6 +180,7 @@ impl HeroDefinition {
             race: String::new(),
             class: String::new(),
             rank: String::new(),
+            archetype: String::new(),
             taunt: None,
             traits: Vec::new(),
             passive: String::new(),
@@ -2167,6 +2182,33 @@ impl Game {
         }
     }
 
+    /// A named hero on `player`'s side just went Down or was purged: grow
+    /// the attack of any ally whose `GrowthOnAllyDown` trait names it.
+    fn apply_ally_down_growth(&mut self, player: PlayerId, downed_id: HeroId, downed_name: &str) {
+        for hero in self.players[player]
+            .field
+            .iter_mut()
+            .filter(|hero| hero.id() != downed_id)
+        {
+            let growth: i8 = hero
+                .definition
+                .traits
+                .iter()
+                .filter_map(|t| match t {
+                    HeroTrait::GrowthOnAllyDown { names, attack }
+                        if names.iter().any(|name| name == downed_name) =>
+                    {
+                        Some(*attack)
+                    }
+                    _ => None,
+                })
+                .sum();
+            if growth != 0 {
+                hero.modifiers.push((Stat::Attack, growth as i32, None));
+            }
+        }
+    }
+
     /// Attack and defense bonuses from traits that look at the table.
     fn trait_bonus(&self, player: PlayerId, hero: &HeroInstance) -> (i16, i16) {
         if hero.status != HeroStatus::Active {
@@ -2855,11 +2897,11 @@ impl Game {
                 1 => hero.halved_by_shortage = true,
                 2 => {
                     hero.status = HeroStatus::Down;
-                    newly_down.push(hero.definition.id);
+                    newly_down.push((hero.definition.id, hero.definition.name.clone()));
                 }
                 _ => {
                     hero.status = HeroStatus::Purged;
-                    newly_down.push(hero.definition.id);
+                    newly_down.push((hero.definition.id, hero.definition.name.clone()));
                 }
             }
             self.events.push(GameEvent::SupplyShortage {
@@ -2874,8 +2916,11 @@ impl Game {
                 });
             }
         }
-        for id in newly_down {
-            self.clear_duels_for(id);
+        for (id, _) in &newly_down {
+            self.clear_duels_for(*id);
+        }
+        for (id, name) in &newly_down {
+            self.apply_ally_down_growth(player_id, *id, name);
         }
         self.sweep_purgatory(player_id);
     }
@@ -2890,11 +2935,13 @@ impl Game {
             .hero_mut(hero_id)
             .ok_or(GameError::UnknownHero(hero_id))?;
         hero.status = status;
+        let name = hero.definition.name.clone();
         self.events.push(GameEvent::HeroDown {
             player,
             hero: hero_id,
         });
         self.clear_duels_for(hero_id);
+        self.apply_ally_down_growth(player, hero_id, &name);
         Ok(())
     }
 
@@ -2903,6 +2950,8 @@ impl Game {
             .hero_mut(hero_id)
             .ok_or(GameError::UnknownHero(hero_id))?;
         hero.status = HeroStatus::Purged;
+        let name = hero.definition.name.clone();
+        self.apply_ally_down_growth(player, hero_id, &name);
         self.events.push(GameEvent::HeroPurged {
             player,
             hero: hero_id,
@@ -3111,6 +3160,19 @@ impl Game {
         self.hero_abilities.get(id)
     }
 
+    /// Whether `HeroTrait::SearchEquipmentPerTurn` is still unused this
+    /// turn for this hero (regardless of which card it would fetch).
+    pub fn can_search_equipment(&self, player: PlayerId, hero: HeroId) -> bool {
+        let Some(instance) = self.players.get(player).and_then(|state| state.hero(hero)) else {
+            return false;
+        };
+        instance.status == HeroStatus::Active
+            && instance
+                .definition
+                .has_trait(|t| matches!(t, HeroTrait::SearchEquipmentPerTurn))
+            && !instance.used_abilities.iter().any(|id| id == "search_equipment")
+    }
+
     /// The abilities of a hero on the field, in order, with whether each is
     /// still available this turn.
     pub fn hero_ability_list(&self, player: PlayerId, hero: HeroId) -> Vec<(HeroAbility, bool)> {
@@ -3220,6 +3282,44 @@ impl Game {
             }
             self.apply_effect(player, hero_id, step.effect, target)?;
         }
+        Ok(())
+    }
+
+    /// `HeroTrait::SearchEquipmentPerTurn`: once each of its owner's turns,
+    /// a hero may fetch a chosen equipment card from the mixed deck into
+    /// the hand, at no cost.
+    pub fn search_equipment(&mut self, player: PlayerId, hero_id: HeroId, card: CardId) -> Result<(), GameError> {
+        self.ensure_action(player, &[Phase::Main, Phase::Combat])?;
+        let hero = self.players[player]
+            .hero(hero_id)
+            .ok_or(GameError::UnknownHero(hero_id))?;
+        if hero.status != HeroStatus::Active {
+            return Err(GameError::HeroUnavailable);
+        }
+        if !hero.definition.has_trait(|t| matches!(t, HeroTrait::SearchEquipmentPerTurn)) {
+            return Err(GameError::AbilityNotActivatable);
+        }
+        if hero.used_abilities.iter().any(|id| id == SEARCH_EQUIPMENT) {
+            return Err(GameError::AbilityAlreadyUsed);
+        }
+        let state = &mut self.players[player];
+        let index = state
+            .mixed_deck
+            .iter()
+            .position(|c| c.catalog_id == card && matches!(c.kind, MixedCardKind::Equipment { .. }))
+            .ok_or(GameError::UnknownCard(card))?;
+        let fetched = state.mixed_deck.remove(index).expect("index was checked");
+        let card_id = fetched.id;
+        state.hand.push(fetched);
+        self.players[player]
+            .hero_mut(hero_id)
+            .expect("hero was checked")
+            .used_abilities
+            .push(SEARCH_EQUIPMENT.to_string());
+        self.events.push(GameEvent::CardDrawn {
+            player,
+            card: card_id,
+        });
         Ok(())
     }
 
@@ -3517,6 +3617,12 @@ pub enum Action {
     DiscardCard {
         card: CardId,
     },
+    /// `HeroTrait::SearchEquipmentPerTurn`: fetch a chosen equipment card
+    /// from the mixed deck into the hand.
+    SearchEquipment {
+        hero: HeroId,
+        card: CardId,
+    },
 }
 
 /// Uniform action dispatch plus availability queries. Availability checks
@@ -3553,6 +3659,7 @@ impl Game {
             Action::WithholdSupply { hero } => self.withhold_supply(player, hero),
             Action::EndTurn { draw } => self.end_turn(player, draw),
             Action::DiscardCard { card } => self.discard_excess_card(player, card),
+            Action::SearchEquipment { hero, card } => self.search_equipment(player, hero, card),
         }
     }
 

@@ -1285,6 +1285,77 @@ fn growth_and_bounty_reward_defeats() {
 }
 
 #[test]
+fn growth_on_ally_down_triggers_when_a_named_ally_goes_down_or_is_purged() {
+    let mut game = start_game();
+    place_from_hand(&mut game, 0, 1, Role::Attacker, 0);
+    place_from_hand(&mut game, 0, 2, Role::Attacker, 1);
+    let mut rose = take_hero(&mut game, 1, 101);
+    rose.traits = vec![HeroTrait::GrowthOnAllyDown {
+        names: vec!["Tristan".into()],
+        attack: 6,
+    }];
+    place(&mut game, 1, rose, Role::Attacker, 0);
+    let mut tristan = take_hero(&mut game, 1, 102);
+    tristan.name = "Tristan".into();
+    place(&mut game, 1, tristan, Role::Attacker, 1);
+    to_combat(&mut game);
+
+    game.attack(0, 1, 102).unwrap();
+    assert_eq!(game.hero_status(1, 102), Some(HeroStatus::Down));
+    assert_eq!(game.hero_attack(1, 101), Some(9), "+6 when the ally first goes Down");
+
+    game.attack(0, 2, 102).unwrap();
+    assert!(game.in_purgatory(1, 102));
+    assert_eq!(game.hero_attack(1, 101), Some(15), "another +6 when the ally is purged");
+}
+
+#[test]
+fn search_equipment_per_turn_fetches_a_chosen_equipment_card_once_per_turn() {
+    let equipment = card(
+        3001,
+        MixedCardKind::Equipment {
+            attack_bonus: 4,
+            defense_bonus: 0,
+            heroes: vec![],
+        },
+    );
+    let mut deck = mixed_cards();
+    deck[0] = equipment.clone();
+    let mut first = setup(0, deck);
+    let mut tristan = first.heroes[1].clone();
+    tristan.traits = vec![HeroTrait::SearchEquipmentPerTurn];
+    first.heroes[1] = tristan;
+    let mut game = Game::new([first, setup(1, mixed_cards())], config()).unwrap();
+    place_from_hand(&mut game, 0, 1, Role::Attacker, 0);
+    to_main(&mut game);
+
+    assert!(game.players[0].hand.iter().all(|c| c.id != 3001));
+    game.perform(
+        0,
+        Action::SearchEquipment {
+            hero: 1,
+            card: 3001,
+        },
+    )
+    .unwrap();
+    assert!(game.players[0].hand.iter().any(|c| c.id == 3001));
+
+    let other = card(
+        3002,
+        MixedCardKind::Equipment {
+            attack_bonus: 0,
+            defense_bonus: 2,
+            heroes: vec![],
+        },
+    );
+    game.players[0].mixed_deck.push_back(other);
+    assert_eq!(
+        game.perform(0, Action::SearchEquipment { hero: 1, card: 3002 }),
+        Err(GameError::AbilityAlreadyUsed),
+    );
+}
+
+#[test]
 fn table_traits_adjust_stats() {
     let mut game = start_game();
     let mut george = take_hero(&mut game, 0, 1);

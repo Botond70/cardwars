@@ -17,7 +17,7 @@ use gemknight_api::{
 };
 
 use crate::online::Client;
-use crate::{Stat, card_effect_text, card_owners, role_label, taunt_description, trait_text};
+use crate::{Stat, card_effect_text, card_hero_ids, card_owners, role_label, taunt_description, trait_text};
 
 /// A deck under construction: the same shape as [`DeckList`], but with card
 /// copies tallied by id instead of repeated, so a stepper can adjust one at
@@ -293,6 +293,8 @@ fn DeckEditor(
 ) -> Element {
     let mut overlay = use_signal(|| None::<Overlay>);
     let mut card_search = use_signal(String::new);
+    let mut only_deck_heroes = use_signal(|| true);
+    let mut archetype_filter = use_signal(|| None::<String>);
     let toggle_hero = {
         let draft = draft.clone();
         move |id: HeroId| {
@@ -355,6 +357,23 @@ fn DeckEditor(
     };
 
     let card_total = draft.card_total();
+    let archetypes: Vec<String> = {
+        let mut found: Vec<String> = catalog
+            .heroes
+            .iter()
+            .chain(catalog.special_heroes.iter())
+            .map(|hero| hero.archetype.clone())
+            .filter(|archetype| !archetype.is_empty())
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    };
+    let shows_archetype = |hero: &HeroDefinition| {
+        archetype_filter()
+            .as_ref()
+            .is_none_or(|wanted| hero.archetype.is_empty() || hero.archetype == *wanted)
+    };
     let commander_name = draft
         .commander
         .and_then(|id| catalog.heroes.iter().find(|hero| hero.id == id))
@@ -465,6 +484,32 @@ fn DeckEditor(
                 }
             }
 
+            div { class: "deck-archetype-filter",
+                span { "ARCHETYPE" }
+                button {
+                    class: if archetype_filter().is_none() { "seat-button seat-secondary deck-filter-active" } else { "seat-button seat-secondary" },
+                    onclick: move |_| archetype_filter.set(None),
+                    "ALL"
+                }
+                for archetype in &archetypes {
+                    {
+                        let archetype = archetype.clone();
+                        let active = archetype_filter().as_deref() == Some(archetype.as_str());
+                        rsx! {
+                            button {
+                                key: "{archetype}",
+                                class: if active { "seat-button seat-secondary deck-filter-active" } else { "seat-button seat-secondary" },
+                                onclick: {
+                                    let archetype = archetype.clone();
+                                    move |_| archetype_filter.set(Some(archetype.clone()))
+                                },
+                                "{archetype}"
+                            }
+                        }
+                    }
+                }
+            }
+
             h2 { class: "deck-editor-heading",
                 "HEROES — {draft.hero_ids.len()}/{HERO_DECK_MAX}"
                 if let Some(name) = &commander_name {
@@ -474,7 +519,7 @@ fn DeckEditor(
                 }
             }
             div { class: "pile-grid",
-                for hero in &catalog.heroes {
+                for hero in catalog.heroes.iter().filter(|hero| shows_archetype(hero)) {
                     {
                         let hero = hero.clone();
                         let id = hero.id;
@@ -498,7 +543,7 @@ fn DeckEditor(
 
             h2 { class: "deck-editor-heading", "SPECIAL HEROES — {draft.special_hero_ids.len()}/{SPECIAL_DECK_MAX}" }
             div { class: "pile-grid",
-                for hero in &catalog.special_heroes {
+                for hero in catalog.special_heroes.iter().filter(|hero| shows_archetype(hero)) {
                     {
                         let hero = hero.clone();
                         let id = hero.id;
@@ -536,10 +581,26 @@ fn DeckEditor(
                     oninput: move |event| card_search.set(event.value()),
                 }
             }
+            label { class: "seat-field deck-card-only-heroes",
+                input {
+                    r#type: "checkbox",
+                    checked: only_deck_heroes(),
+                    oninput: move |event| only_deck_heroes.set(event.checked()),
+                }
+                span { "Only cards for heroes already in this deck" }
+            }
             div { class: "deck-card-rows",
                 for card in catalog.mixed_cards.iter().filter(|card| {
                     let search = card_search.read();
-                    search.is_empty() || card.name.to_lowercase().contains(&search.to_lowercase())
+                    let matches_search = search.is_empty() || card.name.to_lowercase().contains(&search.to_lowercase());
+                    let matches_heroes = !only_deck_heroes() || {
+                        let owners = card_hero_ids(&card.kind);
+                        owners.is_empty()
+                            || owners
+                                .iter()
+                                .any(|id| draft.hero_ids.contains(id) || draft.special_hero_ids.contains(id))
+                    };
+                    matches_search && matches_heroes
                 }) {
                     {
                         let card = card.clone();
@@ -639,6 +700,9 @@ fn HeroTile(
                 }
             }
             span { class: "deck-tile-stats", "{hero.attack}/{hero.defense}" }
+            if !hero.archetype.is_empty() {
+                span { class: "deck-tile-archetype", "{hero.archetype}" }
+            }
         }
     }
 }

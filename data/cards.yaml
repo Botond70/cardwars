@@ -351,6 +351,7 @@ heroes:
   - id: 1
     name: Moris Jadelion
     race: Ember
+    archetype: Lovagrend
     class: Lovag
     rank: Parancsnok
     roles: [attacker]
@@ -366,6 +367,7 @@ heroes:
   - id: 2
     name: Kano Obshole
     race: Ember
+    archetype: Lovagrend
     class: Lovag
     rank: Másodosztály
     roles: [attacker]
@@ -383,6 +385,7 @@ heroes:
   - id: 3
     name: Rose Rubillion
     race: Ember
+    archetype: Lovagrend
     class: Lovag
     rank: Másodosztály
     roles: [attacker]
@@ -393,9 +396,14 @@ heroes:
     supply_production: 0
     limit: 0
     passive: "Ha Down pozícióba vagy a temetőbe kerül Tristan Saphiremore/William Amethorn/Luna Smaragon/Lana Smaragon/Chery Opalot/Kano Obshole Hős egyike akkor +6 támadópontot kap."
+    traits:
+      - type: growth_on_ally_down
+        names: [Tristan Saphiremore, William Amethorn, Luna Smaragon, Lana Smaragon, Chery Opalot, Kano Obshole]
+        attack: 6
   - id: 4
     name: Tristan Saphiremore
     race: Ember
+    archetype: Lovagrend
     class: Lovag
     rank: Harmadosztály
     roles: [attacker]
@@ -406,9 +414,12 @@ heroes:
     supply_production: 0
     limit: 0
     passive: "Körönként egyszer a vegyes pakliból keres egy felszerelés lapot."
+    traits:
+      - type: search_equipment_per_turn
   - id: 5
     name: William Amethorn
     race: Ember
+    archetype: Lovagrend
     class: Lovag
     rank: Harmadosztály
     roles: [attacker, defender]
@@ -423,6 +434,7 @@ heroes:
   - id: 6
     name: Baron Ciambron
     race: Ember
+    archetype: Lovagrend
     class: Lovag
     rank: Parancsnok
     roles: [attacker]
@@ -435,6 +447,7 @@ heroes:
   - id: 7
     name: George Citrinion
     race: Ember
+    archetype: Lovagrend
     class: Lovag
     rank: Alparancsnok
     roles: [attacker]
@@ -450,6 +463,7 @@ heroes:
   - id: 8
     name: Emily Aquarion
     race: Ember
+    archetype: Lovagrend
     class: Lovag
     rank: Elsőosztály
     roles: [attacker, support]
@@ -464,6 +478,7 @@ heroes:
   - id: 9
     name: Hemat Brayden
     race: Ember
+    archetype: Lovagrend
     class: Lovag
     rank: Elsőtiszt
     roles: [support, defender]
@@ -480,6 +495,7 @@ heroes:
   - id: 10
     name: Burt Rodovit
     race: Ember
+    archetype: Lovagrend
     class: Lovag
     rank: Elsőosztály
     roles: [defender]
@@ -508,6 +524,7 @@ heroes:
   - id: 101
     name: Leo Gulae
     race: Lidérc
+    archetype: Lidércek
     class: Harcos
     rank: Alparancsnok
     roles: [attacker]
@@ -524,6 +541,7 @@ heroes:
   - id: 102
     name: Lidérc
     race: Lidérc
+    archetype: Lidércek
     class: Harcos
     roles: [attacker]
     attack: 6
@@ -538,6 +556,7 @@ heroes:
   - id: 103
     name: Lidérc Noctigemis
     race: Lidérc
+    archetype: Lidércek
     class: Harcos
     roles: [attacker]
     attack: 8
@@ -552,6 +571,7 @@ heroes:
   - id: 104
     name: Lidérc Vorare
     race: Lidérc
+    archetype: Lidércek
     class: Harcos
     roles: [attacker]
     attack: 4
@@ -566,6 +586,7 @@ heroes:
   - id: 105
     name: Lidérc Tenax
     race: Lidérc
+    archetype: Lidércek
     class: Harcos
     roles: [attacker, defender]
     taunt: left
@@ -581,6 +602,7 @@ heroes:
   - id: 106
     name: Lidérc Velox
     race: Lidérc
+    archetype: Lidércek
     class: Harcos
     roles: [attacker]
     attack: 6
@@ -596,6 +618,7 @@ heroes:
   - id: 107
     name: Lidérc Lovag Skorvax
     race: Lidérc
+    archetype: Lidércek
     class: Harcos
     roles: [attacker]
     attack: 16
@@ -610,6 +633,7 @@ heroes:
   - id: 108
     name: Lidérc Lovag Tenebris
     race: Lidérc
+    archetype: Lidércek
     class: Harcos
     roles: [attacker]
     attack: 20
@@ -622,6 +646,7 @@ heroes:
   - id: 109
     name: Lidérc Lovag Brutagar
     race: Lidérc
+    archetype: Lidércek
     class: Harcos
     roles: [defender]
     taunt: both
@@ -639,6 +664,7 @@ special_heroes:
   - id: 50
     name: Baron Ciambron (Giganto Brachius Lacertus)
     race: Ember
+    archetype: Lovagrend
     class: Lovag
     rank: Parancsnok
     roles: [attacker]
@@ -656,6 +682,7 @@ special_heroes:
   - id: 51
     name: Giganto Brachius I
     race: Genom megtestesülés
+    archetype: Lovagrend
     roles: [attacker]
     attack: 20
     defense: 20
@@ -666,6 +693,7 @@ special_heroes:
   - id: 52
     name: Giganto Brachius II
     race: Genom megtestesülés
+    archetype: Lovagrend
     roles: [attacker]
     attack: 20
     defense: 20
@@ -676,6 +704,7 @@ special_heroes:
   - id: 150
     name: Léo Gulae Uns
     race: Lidérc
+    archetype: Lidércek
     class: Harcos
     rank: Alparancsnok
     roles: [attacker]
@@ -690,6 +719,7 @@ special_heroes:
   - id: 151
     name: Léo Gulae Deux
     race: Lidérc
+    archetype: Lidércek
     class: Harcos
     rank: Lovagparancsnok
     roles: [attacker]
@@ -704,6 +734,7 @@ special_heroes:
   - id: 152
     name: Léo Gulae Trois
     race: Lidérc
+    archetype: Lidércek
     class: Harcos
     rank: Lovagparancsnok
     roles: [attacker]
@@ -718,6 +749,7 @@ special_heroes:
   - id: 153
     name: Léo Gulae Quatre
     race: Lidérc
+    archetype: Lidércek
     class: Harcos
     rank: Legenda
     roles: [attacker]
