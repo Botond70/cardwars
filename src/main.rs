@@ -1126,8 +1126,8 @@ fn GameScreen(
     let top_view = player_view(&snapshot, top, &ctx);
     let inspected = inspect().and_then(|(owner, hero)| hero_view(&snapshot, owner, hero, &ctx));
     let inspected_card = card_inspect().map(|(owner, card)| CardView {
-        effect: card_effect_text(&snapshot, owner, &card.kind),
-        owners: card_owners(&snapshot, owner, &card.kind),
+        effect: card_effect_text(&card.kind, |id| snapshot.hero_definition(owner, id).map(|d| d.name)),
+        owners: card_owners(&card.kind, |id| snapshot.hero_definition(owner, id).map(|d| d.name)),
         playable: false,
         instant: None,
         card,
@@ -1915,8 +1915,8 @@ fn DemoPlayer(update: MatchUpdate<Move>, on_back: EventHandler<()>) -> Element {
             if let Some((owner, card)) = inspected_card() {
                 CardInspector {
                     card: CardView {
-                        effect: card_effect_text(&game, owner, &card.kind),
-                        owners: card_owners(&game, owner, &card.kind),
+                        effect: card_effect_text(&card.kind, |id| game.hero_definition(owner, id).map(|d| d.name)),
+                        owners: card_owners(&card.kind, |id| game.hero_definition(owner, id).map(|d| d.name)),
                         playable: false,
                         instant: None,
                         card,
@@ -2462,8 +2462,8 @@ fn player_view(game: &Game, player: PlayerId, ctx: &ViewCtx) -> PlayerView {
             }
             .filter(|&action| game.can_perform(player, action));
             CardView {
-                effect: card_effect_text(game, player, &card.kind),
-                owners: card_owners(game, player, &card.kind),
+                effect: card_effect_text(&card.kind, |id| game.hero_definition(player, id).map(|d| d.name)),
+                owners: card_owners(&card.kind, |id| game.hero_definition(player, id).map(|d| d.name)),
                 playable: playable.contains(&card.id),
                 instant,
                 card,
@@ -3222,14 +3222,7 @@ fn HeroInspector(hero: HeroView) -> Element {
     let attack_note = stat_note(hero.attack, definition.attack);
     let defense_note = stat_note(hero.defense, definition.defense);
     let traits: Vec<String> = definition.traits.iter().map(trait_text).collect();
-    let taunt_text = definition.taunt.map(|direction| {
-        let side = match direction {
-            TauntDirection::Left => "left neighbour",
-            TauntDirection::Right => "right neighbour",
-            TauntDirection::Both => "both neighbours",
-        };
-        format!("{} {side}", taunt_arrow(direction))
-    });
+    let taunt_text = definition.taunt.map(taunt_description);
     let mut card_classes = vec!["inspector-card", role_class_name];
     if commander {
         // Not `commander-card`: that class sizes the small field cards.
@@ -3582,7 +3575,10 @@ fn EmptySlot(label: &'static str) -> Element {
 // ---------------------------------------------------------------------------
 
 /// "Only Kano Obshole" for cards limited to particular heroes.
-fn card_owners(game: &Game, player: PlayerId, kind: &MixedCardKind) -> Option<String> {
+/// `hero_name` resolves a hero id to its name, for whatever source has the
+/// catalog — a live `Game` (see the call sites below) or, in the
+/// deckbuilder, the bundled `CardCatalog` directly.
+fn card_owners(kind: &MixedCardKind, hero_name: impl Fn(HeroId) -> Option<String>) -> Option<String> {
     let heroes = match kind {
         MixedCardKind::Ability { heroes, .. } | MixedCardKind::Equipment { heroes, .. } => heroes,
         MixedCardKind::Item { .. } => return None,
@@ -3590,10 +3586,7 @@ fn card_owners(game: &Game, player: PlayerId, kind: &MixedCardKind) -> Option<St
     if heroes.is_empty() {
         return None;
     }
-    let names: Vec<String> = heroes
-        .iter()
-        .filter_map(|&hero| game.hero_definition(player, hero).map(|d| d.name))
-        .collect();
+    let names: Vec<String> = heroes.iter().filter_map(|&hero| hero_name(hero)).collect();
     let first = names.first()?;
     Some(if names.len() > 1 {
         format!("ONLY {first} +{}", names.len() - 1)
@@ -3602,7 +3595,7 @@ fn card_owners(game: &Game, player: PlayerId, kind: &MixedCardKind) -> Option<St
     })
 }
 
-fn card_effect_text(game: &Game, player: PlayerId, kind: &MixedCardKind) -> String {
+fn card_effect_text(kind: &MixedCardKind, hero_name: impl Fn(HeroId) -> Option<String>) -> String {
     match kind {
         MixedCardKind::Ability { effect, .. } => match effect {
             AbilityEffect::Attack {
@@ -3639,10 +3632,7 @@ fn card_effect_text(game: &Game, player: PlayerId, kind: &MixedCardKind) -> Stri
             AbilityEffect::GenerateSupply { amount } => format!("Gain {amount} supply."),
             AbilityEffect::RecoverHero => "Support zone: stand a downed ally back up.".into(),
             AbilityEffect::SummonSpecial { hero, role } => {
-                let name = game
-                    .hero_definition(player, *hero)
-                    .map(|definition| definition.name)
-                    .unwrap_or_else(|| format!("hero {hero}"));
+                let name = hero_name(*hero).unwrap_or_else(|| format!("hero {hero}"));
                 format!("Summon {name} as {}.", role_label(*role).to_lowercase())
             }
             AbilityEffect::Block { self_only } => {
@@ -3758,6 +3748,16 @@ fn taunt_arrow(direction: TauntDirection) -> &'static str {
         TauntDirection::Right => "▶",
         TauntDirection::Both => "◀▶",
     }
+}
+
+/// The arrow plus which neighbour(s) it pulls attacks from.
+fn taunt_description(direction: TauntDirection) -> String {
+    let side = match direction {
+        TauntDirection::Left => "left neighbour",
+        TauntDirection::Right => "right neighbour",
+        TauntDirection::Both => "both neighbours",
+    };
+    format!("{} {side}", taunt_arrow(direction))
 }
 
 fn held_hint(game: &Game, player: PlayerId, held: Held) -> String {

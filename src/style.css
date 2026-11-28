@@ -576,3 +576,12 @@ button { font: inherit; }
 .stepper-button { width: 26px; padding: 4px 0; text-align: center; }
 .deck-card-count { min-width: 18px; text-align: center; color: var(--brass); font: 600 11px var(--mono); }
 .deck-editor-actions { display: flex; gap: 8px; margin-top: 4px; }
+.deck-card-info { cursor: pointer; }
+.deck-card-search { max-width: 260px; }
+.selection-menu { position: relative; width: min(320px, 86vw); padding: 20px 20px 16px; border: 1px solid rgba(211,182,117,.35); background: rgba(22,34,27,.97); box-shadow: 0 2vh 6vh rgba(0,0,0,.55); }
+.selection-menu h3 { margin: 0 0 14px; padding-right: 28px; color: #f1ecdf; font: 600 16px 'Playfair Display', Georgia, serif; }
+.selection-menu-actions { display: flex; flex-direction: column; gap: 8px; }
+.selection-menu-actions .deck-card-stepper { justify-content: center; margin-top: 4px; }
+.artwork-viewer { position: relative; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 28px; border: 1px solid rgba(211,182,117,.35); background: rgba(22,34,27,.97); box-shadow: 0 2vh 6vh rgba(0,0,0,.55); }
+.artwork-viewer-image { width: min(50vh, 60vw); aspect-ratio: 1; border-radius: 50%; border: 2px solid rgba(211,182,117,.45); object-fit: cover; }
+.artwork-viewer-name { margin: 0; color: #f1ecdf; font: 600 16px 'Playfair Display', Georgia, serif; }

@@ -17,6 +17,7 @@ use gemknight_api::{
 };
 
 use crate::online::Client;
+use crate::{Stat, card_effect_text, card_owners, role_label, taunt_description, trait_text};
 
 /// A deck under construction: the same shape as [`DeckList`], but with card
 /// copies tallied by id instead of repeated, so a stepper can adjust one at
@@ -82,6 +83,36 @@ impl Draft {
             card_ids: self.card_ids(),
         })
     }
+}
+
+/// What a click in the catalog grids/list selected.
+#[derive(Clone, Copy, PartialEq)]
+enum Selection {
+    Hero(HeroId),
+    Special(HeroId),
+    Card(CardId),
+}
+
+/// What's currently popped up over the editor, if anything.
+#[derive(Clone, Copy, PartialEq)]
+enum Overlay {
+    Menu(Selection),
+    Artwork(HeroId),
+    Preview(Selection),
+}
+
+/// Resolves a hero or special-hero id to its name from the catalog, for
+/// [`card_effect_text`]/[`card_owners`] — the deckbuilder has no live
+/// `Game` to ask instead. Equipment's `heroes` restriction can list a
+/// special hero's id (e.g. Fortivar fits heroes `[6, 50]`, and 50 is Baron
+/// Ciambron's Giganto form), so both catalogs are searched.
+fn catalog_hero_name(catalog: &CardCatalog, id: HeroId) -> Option<String> {
+    catalog
+        .heroes
+        .iter()
+        .chain(catalog.special_heroes.iter())
+        .find(|hero| hero.id == id)
+        .map(|hero| hero.name.clone())
 }
 
 #[component]
@@ -260,6 +291,8 @@ fn DeckEditor(
     busy: bool,
     error: Option<String>,
 ) -> Element {
+    let mut overlay = use_signal(|| None::<Overlay>);
+    let mut card_search = use_signal(String::new);
     let toggle_hero = {
         let draft = draft.clone();
         move |id: HeroId| {
@@ -334,6 +367,94 @@ fn DeckEditor(
         card_ids: draft.card_ids(),
     };
     let violations = deck_limit_violations(&catalog, &probe);
+    let overlay_view = match overlay() {
+        None => None,
+        Some(Overlay::Menu(selection)) => Some(rsx! {
+            SelectionMenu {
+                selection,
+                catalog: catalog.clone(),
+                draft: draft.clone(),
+                on_toggle_hero: toggle_hero.clone(),
+                on_toggle_special: toggle_special.clone(),
+                on_set_commander: set_commander.clone(),
+                on_dec: { let adjust_card = adjust_card.clone(); move |id| adjust_card(id, -1) },
+                on_inc: { let adjust_card = adjust_card.clone(); move |id| adjust_card(id, 1) },
+                on_view_art: move |id| overlay.set(Some(Overlay::Artwork(id))),
+                on_view_card: move |selection| overlay.set(Some(Overlay::Preview(selection))),
+                on_close: move |_| overlay.set(None),
+            }
+        }),
+        Some(Overlay::Artwork(id)) => catalog
+            .heroes
+            .iter()
+            .chain(catalog.special_heroes.iter())
+            .find(|hero| hero.id == id)
+            .cloned()
+            .map(|hero| {
+                rsx! {
+                    ArtworkViewer { hero, on_close: move |_| overlay.set(None) }
+                }
+            }),
+        Some(Overlay::Preview(Selection::Hero(id))) => catalog
+            .heroes
+            .iter()
+            .find(|hero| hero.id == id)
+            .cloned()
+            .map(|hero| {
+                rsx! {
+                    HeroPreview {
+                        hero,
+                        selected: draft.hero_ids.contains(&id),
+                        is_commander: draft.commander == Some(id),
+                        show_commander: true,
+                        on_toggle: toggle_hero.clone(),
+                        on_set_commander: set_commander.clone(),
+                        on_close: move |_| overlay.set(None),
+                    }
+                }
+            }),
+        Some(Overlay::Preview(Selection::Special(id))) => catalog
+            .special_heroes
+            .iter()
+            .find(|hero| hero.id == id)
+            .cloned()
+            .map(|hero| {
+                rsx! {
+                    HeroPreview {
+                        hero,
+                        selected: draft.special_hero_ids.contains(&id),
+                        is_commander: false,
+                        show_commander: false,
+                        on_toggle: toggle_special.clone(),
+                        on_set_commander: move |_: HeroId| {},
+                        on_close: move |_| overlay.set(None),
+                    }
+                }
+            }),
+        Some(Overlay::Preview(Selection::Card(id))) => catalog
+            .mixed_cards
+            .iter()
+            .find(|card| card.id == id)
+            .cloned()
+            .map(|card| {
+                let effect = card_effect_text(&card.kind, |hero_id| catalog_hero_name(&catalog, hero_id));
+                let owners = card_owners(&card.kind, |hero_id| catalog_hero_name(&catalog, hero_id));
+                let count = draft.card_counts.get(&id).copied().unwrap_or(0);
+                let at_cap = card_total >= MIXED_DECK_SIZE as u32;
+                rsx! {
+                    CardPreview {
+                        card,
+                        count,
+                        at_cap,
+                        effect,
+                        owners,
+                        on_dec: { let adjust_card = adjust_card.clone(); move |id| adjust_card(id, -1) },
+                        on_inc: { let adjust_card = adjust_card.clone(); move |id| adjust_card(id, 1) },
+                        on_close: move |_| overlay.set(None),
+                    }
+                }
+            }),
+    };
     let violation_text = |violation: &LimitViolation| {
         let name = match violation.kind {
             LimitKind::Card => catalog
@@ -375,6 +496,7 @@ fn DeckEditor(
                 for hero in &catalog.heroes {
                     {
                         let hero = hero.clone();
+                        let id = hero.id;
                         let selected = draft.hero_ids.contains(&hero.id);
                         let is_commander = draft.commander == Some(hero.id);
                         rsx! {
@@ -385,7 +507,7 @@ fn DeckEditor(
                                 is_commander,
                                 disabled: !selected && draft.hero_ids.len() >= HERO_DECK_MAX,
                                 show_star: true,
-                                onclick: toggle_hero.clone(),
+                                onclick: move |_| overlay.set(Some(Overlay::Menu(Selection::Hero(id)))),
                                 onstar: set_commander.clone(),
                             }
                         }
@@ -398,6 +520,7 @@ fn DeckEditor(
                 for hero in &catalog.special_heroes {
                     {
                         let hero = hero.clone();
+                        let id = hero.id;
                         let selected = draft.special_hero_ids.contains(&hero.id);
                         rsx! {
                             HeroTile {
@@ -407,7 +530,7 @@ fn DeckEditor(
                                 is_commander: false,
                                 disabled: !selected && draft.special_hero_ids.len() >= SPECIAL_DECK_MAX,
                                 show_star: false,
-                                onclick: toggle_special.clone(),
+                                onclick: move |_| overlay.set(Some(Overlay::Menu(Selection::Special(id)))),
                                 onstar: move |_| {},
                             }
                         }
@@ -423,10 +546,23 @@ fn DeckEditor(
                     "{card_total}/{MIXED_DECK_SIZE}"
                 }
             }
+            label { class: "seat-field deck-card-search",
+                span { "SEARCH" }
+                input {
+                    r#type: "text",
+                    placeholder: "Filter by name…",
+                    value: "{card_search}",
+                    oninput: move |event| card_search.set(event.value()),
+                }
+            }
             div { class: "deck-card-rows",
-                for card in &catalog.mixed_cards {
+                for card in catalog.mixed_cards.iter().filter(|card| {
+                    let search = card_search.read();
+                    search.is_empty() || card.name.to_lowercase().contains(&search.to_lowercase())
+                }) {
                     {
                         let card = card.clone();
+                        let id = card.id;
                         let count = draft.card_counts.get(&card.id).copied().unwrap_or(0);
                         rsx! {
                             CardCountRow {
@@ -434,6 +570,7 @@ fn DeckEditor(
                                 card,
                                 count,
                                 at_cap: card_total >= MIXED_DECK_SIZE as u32,
+                                on_select: move |_| overlay.set(Some(Overlay::Menu(Selection::Card(id)))),
                                 on_dec: {
                                     let adjust_card = adjust_card.clone();
                                     move |id| adjust_card(id, -1)
@@ -475,6 +612,7 @@ fn DeckEditor(
                 p { class: "lobby-error", "{text}" }
             }
         }
+        {overlay_view}
     }
 }
 
@@ -529,6 +667,7 @@ fn CardCountRow(
     card: MixedCard,
     count: u32,
     at_cap: bool,
+    on_select: EventHandler<CardId>,
     on_dec: EventHandler<CardId>,
     on_inc: EventHandler<CardId>,
 ) -> Element {
@@ -544,7 +683,10 @@ fn CardCountRow(
     let allowed = STANDARD_CARD_LIMIT.saturating_sub(card.limit);
     rsx! {
         div { class: if count > 0 { "deck-card-row deck-card-row-active" } else { "deck-card-row" },
-            div { class: "deck-card-info",
+            div {
+                class: "deck-card-info",
+                title: "Click for the full card preview and more",
+                onclick: move |_| on_select.call(id),
                 span { class: "deck-card-name",
                     "{card.name}"
                     if allowed == 0 {
@@ -568,6 +710,345 @@ fn CardCountRow(
                     disabled: at_cap,
                     onclick: move |_| on_inc.call(id),
                     "+"
+                }
+            }
+        }
+    }
+}
+
+/// The small popup a hero/special/card click opens: quick actions, plus
+/// doors into the deeper artwork/full-card views. Reuses the toggle/
+/// commander/stepper closures `DeckEditor` already built, so there's no
+/// second copy of that logic.
+#[component]
+fn SelectionMenu(
+    selection: Selection,
+    catalog: CardCatalog,
+    draft: Draft,
+    on_toggle_hero: EventHandler<HeroId>,
+    on_toggle_special: EventHandler<HeroId>,
+    on_set_commander: EventHandler<HeroId>,
+    on_dec: EventHandler<CardId>,
+    on_inc: EventHandler<CardId>,
+    on_view_art: EventHandler<HeroId>,
+    on_view_card: EventHandler<Selection>,
+    on_close: EventHandler<()>,
+) -> Element {
+    rsx! {
+        div { class: "inspector-backdrop", onclick: move |_| on_close.call(()),
+            div { class: "selection-menu", onclick: move |event| event.stop_propagation(),
+                button {
+                    class: "dock-close inspector-close",
+                    aria_label: "Close",
+                    onclick: move |_| on_close.call(()),
+                    "×"
+                }
+                match selection {
+                    Selection::Hero(id) => rsx! {
+                        if let Some(hero) = catalog.heroes.iter().find(|hero| hero.id == id).cloned() {
+                            {
+                                let selected = draft.hero_ids.contains(&id);
+                                let is_commander = draft.commander == Some(id);
+                                rsx! {
+                                    h3 { "{hero.name}" }
+                                    div { class: "selection-menu-actions",
+                                        button {
+                                            class: "seat-button seat-secondary",
+                                            onclick: move |_| on_view_art.call(id),
+                                            "VIEW ARTWORK"
+                                        }
+                                        button {
+                                            class: "seat-button seat-secondary",
+                                            onclick: move |_| on_view_card.call(selection),
+                                            "VIEW CARD"
+                                        }
+                                        if selected {
+                                            button {
+                                                class: "seat-button seat-secondary",
+                                                disabled: is_commander,
+                                                onclick: move |_| {
+                                                    on_set_commander.call(id);
+                                                    on_close.call(());
+                                                },
+                                                if is_commander { "COMMANDER" } else { "SET AS COMMANDER" }
+                                            }
+                                        }
+                                        button {
+                                            class: "seat-button",
+                                            onclick: move |_| {
+                                                on_toggle_hero.call(id);
+                                                on_close.call(());
+                                            },
+                                            if selected { "REMOVE FROM DECK" } else { "ADD TO DECK" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    Selection::Special(id) => rsx! {
+                        if let Some(hero) = catalog.special_heroes.iter().find(|hero| hero.id == id).cloned() {
+                            {
+                                let selected = draft.special_hero_ids.contains(&id);
+                                rsx! {
+                                    h3 { "{hero.name}" }
+                                    div { class: "selection-menu-actions",
+                                        button {
+                                            class: "seat-button seat-secondary",
+                                            onclick: move |_| on_view_art.call(id),
+                                            "VIEW ARTWORK"
+                                        }
+                                        button {
+                                            class: "seat-button seat-secondary",
+                                            onclick: move |_| on_view_card.call(selection),
+                                            "VIEW CARD"
+                                        }
+                                        button {
+                                            class: "seat-button",
+                                            onclick: move |_| {
+                                                on_toggle_special.call(id);
+                                                on_close.call(());
+                                            },
+                                            if selected { "REMOVE FROM DECK" } else { "ADD TO DECK" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    Selection::Card(id) => rsx! {
+                        if let Some(card) = catalog.mixed_cards.iter().find(|card| card.id == id).cloned() {
+                            {
+                                let count = draft.card_counts.get(&id).copied().unwrap_or(0);
+                                let at_cap = draft.card_total() >= MIXED_DECK_SIZE as u32;
+                                rsx! {
+                                    h3 { "{card.name}" }
+                                    div { class: "selection-menu-actions",
+                                        button {
+                                            class: "seat-button seat-secondary",
+                                            onclick: move |_| on_view_card.call(selection),
+                                            "VIEW CARD"
+                                        }
+                                        div { class: "deck-card-stepper",
+                                            button {
+                                                class: "seat-button seat-secondary stepper-button",
+                                                disabled: count == 0,
+                                                onclick: move |_| on_dec.call(id),
+                                                "−"
+                                            }
+                                            span { class: "deck-card-count", "{count}" }
+                                            button {
+                                                class: "seat-button seat-secondary stepper-button",
+                                                disabled: at_cap,
+                                                onclick: move |_| on_inc.call(id),
+                                                "+"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// A hero's placeholder portrait, shown larger than the small tile/card
+/// rendering of it.
+#[component]
+fn ArtworkViewer(hero: HeroDefinition, on_close: EventHandler<()>) -> Element {
+    rsx! {
+        div { class: "inspector-backdrop", onclick: move |_| on_close.call(()),
+            div { class: "artwork-viewer", onclick: move |event| event.stop_propagation(),
+                button {
+                    class: "dock-close inspector-close",
+                    aria_label: "Close",
+                    onclick: move |_| on_close.call(()),
+                    "×"
+                }
+                img { class: "artwork-viewer-image", src: portrait_uri(0, hero.id), alt: "" }
+                p { class: "artwork-viewer-name", "{hero.name}" }
+            }
+        }
+    }
+}
+
+/// The deckbuilder's "like in game" full-card zoom for a hero or special
+/// hero — styled like the live board's `HeroInspector`, but built only from
+/// the catalog's `HeroDefinition` (base stats, no live role/status/
+/// equipment, which don't apply outside a match).
+#[component]
+fn HeroPreview(
+    hero: HeroDefinition,
+    selected: bool,
+    is_commander: bool,
+    /// Only the main hero grid can name a commander.
+    show_commander: bool,
+    on_toggle: EventHandler<HeroId>,
+    on_set_commander: EventHandler<HeroId>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let id = hero.id;
+    let roles = hero.roles.iter().map(|role| role_label(*role)).collect::<Vec<_>>().join(" · ");
+    let lineage = [&hero.race, &hero.class, &hero.rank]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let traits: Vec<String> = hero.traits.iter().map(trait_text).collect();
+    let taunt_text = hero.taunt.map(taunt_description);
+    let banned = hero.limit >= STANDARD_HERO_LIMIT;
+
+    rsx! {
+        div { class: "inspector-backdrop", onclick: move |_| on_close.call(()),
+            div { class: "inspector", onclick: move |event| event.stop_propagation(),
+                article { class: if is_commander { "inspector-card inspector-commander" } else { "inspector-card" },
+                    div { class: "inspector-card-topline",
+                        span { "H-{id:03}" }
+                        if is_commander { span { class: "commander-seal", "✦ COMMANDER" } }
+                    }
+                    img { class: "inspector-portrait", src: portrait_uri(0, id), alt: "", draggable: "false" }
+                    h2 { "{hero.name}" }
+                    div { class: "inspector-card-stats",
+                        Stat { label: "ATK", value: hero.attack.to_string() }
+                        Stat { label: "DEF", value: hero.defense.to_string() }
+                        Stat { label: "GEN", value: hero.genome.to_string() }
+                    }
+                    if !hero.passive.is_empty() {
+                        p { class: "inspector-card-passive", "{hero.passive}" }
+                    }
+                }
+                section { class: "inspector-details",
+                    button {
+                        class: "dock-close inspector-close",
+                        aria_label: "Close",
+                        onclick: move |_| on_close.call(()),
+                        "×"
+                    }
+                    if banned {
+                        p { class: "inspector-eyebrow deck-editor-warning", "BANNED FROM DECKS" }
+                    }
+                    h1 { "{hero.name}" }
+                    p { class: "inspector-roles", "{roles}" }
+                    if !lineage.is_empty() {
+                        p { class: "inspector-roles", "{lineage}" }
+                    }
+                    dl { class: "inspector-facts",
+                        div { dt { "Attack" } dd { "{hero.attack}" } }
+                        div { dt { "Defense" } dd { "{hero.defense}" } }
+                        div { dt { "Genome" } dd { "{hero.genome}" } }
+                        div { dt { "Upkeep" } dd { "{hero.upkeep_cost} supply" } }
+                        div { dt { "Production" } dd { "{hero.supply_production} supply" } }
+                        if let Some(taunt) = &taunt_text {
+                            div { dt { "Taunt" } dd { "{taunt}" } }
+                        }
+                    }
+                    if !hero.passive.is_empty() || !traits.is_empty() {
+                        h3 { "PASSIVE" }
+                        if !hero.passive.is_empty() {
+                            p { class: "inspector-passive", "{hero.passive}" }
+                        }
+                        if !traits.is_empty() {
+                            ul { class: "inspector-traits",
+                                for text in &traits {
+                                    li { "⚙ {text}" }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "deck-editor-actions",
+                        if show_commander && selected {
+                            button {
+                                class: "seat-button seat-secondary",
+                                disabled: is_commander,
+                                onclick: move |_| on_set_commander.call(id),
+                                if is_commander { "COMMANDER" } else { "SET AS COMMANDER" }
+                            }
+                        }
+                        button {
+                            class: "seat-button",
+                            onclick: move |_| on_toggle.call(id),
+                            if selected { "REMOVE FROM DECK" } else { "ADD TO DECK" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The deckbuilder's "like in game" full-card zoom for a mixed card —
+/// styled like the live board's `CardInspector`, with its own +/− stepper
+/// so a card's copy count can be adjusted while looking at it (ability
+/// cards and equipment included, same as items).
+#[component]
+fn CardPreview(
+    card: MixedCard,
+    count: u32,
+    at_cap: bool,
+    effect: String,
+    owners: Option<String>,
+    on_dec: EventHandler<CardId>,
+    on_inc: EventHandler<CardId>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let id = card.id;
+    let (kind, cost, accent) = match &card.kind {
+        MixedCardKind::Ability { genome_cost, .. } => ("ABILITY", format!("{genome_cost} GEN"), "ability"),
+        MixedCardKind::Item { .. } => ("ITEM", "FREE".to_string(), "item"),
+        MixedCardKind::Equipment { .. } => ("EQUIPMENT", "ATTACH".to_string(), "equipment"),
+    };
+    let card_class = format!("inspector-card {accent}-card");
+    let allowed = STANDARD_CARD_LIMIT.saturating_sub(card.limit);
+
+    rsx! {
+        div { class: "inspector-backdrop", onclick: move |_| on_close.call(()),
+            div { class: "inspector inspector-card-only", onclick: move |event| event.stop_propagation(),
+                article { class: "{card_class}",
+                    button {
+                        class: "dock-close inspector-close",
+                        aria_label: "Close",
+                        onclick: move |_| on_close.call(()),
+                        "×"
+                    }
+                    div { class: "inspector-card-topline",
+                        span { "C-{card.catalog_id}" }
+                        span { "{cost}" }
+                    }
+                    h2 { "{card.name}" }
+                    span { class: "inspector-card-kind",
+                        "{kind}"
+                        if allowed == 0 {
+                            span { class: "deck-editor-warning", " · BANNED" }
+                        } else if allowed < STANDARD_CARD_LIMIT {
+                            span { class: "deck-editor-warning", " · LIMIT {allowed}" }
+                        }
+                    }
+                    if let Some(owners) = owners {
+                        p { class: "inspector-card-passive", "{owners}" }
+                    }
+                    if !card.text.is_empty() {
+                        p { class: "inspector-card-passive", "{card.text}" }
+                    }
+                    p { class: "inspector-card-passive", "{effect}" }
+                    div { class: "deck-card-stepper",
+                        button {
+                            class: "seat-button seat-secondary stepper-button",
+                            disabled: count == 0,
+                            onclick: move |_| on_dec.call(id),
+                            "−"
+                        }
+                        span { class: "deck-card-count", "{count}" }
+                        button {
+                            class: "seat-button seat-secondary stepper-button",
+                            disabled: at_cap,
+                            onclick: move |_| on_inc.call(id),
+                            "+"
+                        }
+                    }
                 }
             }
         }
