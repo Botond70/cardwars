@@ -606,11 +606,13 @@ fn DeckEditor(
                         let card = card.clone();
                         let id = card.id;
                         let count = draft.card_counts.get(&card.id).copied().unwrap_or(0);
+                        let owners = card_owners(&card.kind, |hero_id| catalog_hero_name(&catalog, hero_id));
                         rsx! {
                             CardCountRow {
                                 key: "{card.id}",
                                 card,
                                 count,
+                                owners,
                                 at_cap: card_total >= MIXED_DECK_SIZE as u32,
                                 on_select: move |_| overlay.set(Some(Overlay::Menu(Selection::Card(id)))),
                                 on_dec: {
@@ -711,6 +713,7 @@ fn HeroTile(
 fn CardCountRow(
     card: MixedCard,
     count: u32,
+    owners: Option<String>,
     at_cap: bool,
     on_select: EventHandler<CardId>,
     on_dec: EventHandler<CardId>,
@@ -741,6 +744,9 @@ fn CardCountRow(
                     }
                 }
                 span { class: "deck-card-kind", "{kind}" }
+                if let Some(owners) = owners {
+                    span { class: "deck-card-owners", "{owners}" }
+                }
             }
             div { class: "deck-card-stepper",
                 button {

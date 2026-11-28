@@ -1285,6 +1285,35 @@ fn growth_and_bounty_reward_defeats() {
 }
 
 #[test]
+fn growth_on_kill_does_not_trigger_on_a_mere_down_only_on_purge() {
+    let mut game = start_game();
+    let mut wraith = take_hero(&mut game, 0, 1);
+    wraith.traits = vec![HeroTrait::GrowthOnKill {
+        attack: 2,
+        defense: 2,
+    }];
+    place(&mut game, 0, wraith, Role::Attacker, 0);
+    place_from_hand(&mut game, 0, 2, Role::Attacker, 1);
+    place_from_hand(&mut game, 1, 101, Role::Attacker, 0);
+    to_combat(&mut game);
+
+    // A different attacker knocks the target Down (not purged): the
+    // trait-holder didn't land the hit, so it shouldn't grow either way,
+    // but this also pins down that merely-Down alone grants no growth.
+    game.attack(0, 2, 101).unwrap();
+    assert_eq!(game.hero_status(1, 101), Some(HeroStatus::Down));
+    assert_eq!(game.hero_attack(0, 1), Some(3));
+    assert_eq!(game.hero_defense(0, 1), Some(2));
+
+    // The trait-holder finishes off the already-Down target, purging it:
+    // growth applies now.
+    game.attack(0, 1, 101).unwrap();
+    assert!(game.in_purgatory(1, 101));
+    assert_eq!(game.hero_attack(0, 1), Some(5));
+    assert_eq!(game.hero_defense(0, 1), Some(4));
+}
+
+#[test]
 fn growth_on_ally_down_triggers_when_a_named_ally_goes_down_or_is_purged() {
     let mut game = start_game();
     place_from_hand(&mut game, 0, 1, Role::Attacker, 0);
@@ -1407,12 +1436,15 @@ fn summon_with_brings_companions() {
     );
     to_main(&mut game);
     game.play_ability(0, 700, 1, None, None).unwrap();
+    assert!(game.hero_role(0, 1).is_none(), "the activator was replaced");
+    assert!(game.in_purgatory(0, 1));
     for id in [50, 51, 52] {
         assert!(game.hero_role(0, id).is_some(), "special {id} is on the field");
     }
-    assert_eq!(game.hero_slot(0, 50), Some(0));
-    assert_eq!(game.hero_slot(0, 51), Some(1));
-    assert_eq!(game.hero_slot(0, 52), Some(3));
+    // 50 takes over 1's old slot; the companions fill in the slots 1 left behind.
+    assert_eq!(game.hero_slot(0, 50), Some(2));
+    assert_eq!(game.hero_slot(0, 51), Some(0));
+    assert_eq!(game.hero_slot(0, 52), Some(1));
 }
 
 #[test]
@@ -1439,11 +1471,55 @@ fn special_hero_can_only_enter_play_through_ability_effect() {
     game.summon_hero(0, 1, Role::Attacker, None).unwrap();
     game.play_ability(0, 700, 1, None, None).unwrap();
     assert_eq!(game.hero_role(0, 50), Some(Role::Support));
-    assert_eq!(game.hero_genome(0, 1), Some(2));
+    // The activator (1) is replaced by the special form it summoned.
+    assert_eq!(game.hero_genome(0, 1), None);
+    assert!(game.in_purgatory(0, 1));
     assert_eq!(
         game.summon_hero(0, 50, Role::Support, None),
         Err(GameError::UnknownHero(50))
     );
+}
+
+/// Mirrors Leo Gulae / Léo Gulae Uns: the commander's own card transforms
+/// it into its special form. That must not be read as the commander being
+/// lost (sent to the Purgatórium), or the player would instantly lose for
+/// using their own ability.
+#[test]
+fn summon_special_transforms_the_commander_without_ending_the_game() {
+    let mut first = setup(0, mixed_cards());
+    first.special_heroes = vec![hero(50, Role::Attacker, 9, 9)];
+    let mut game = Game::new([first, setup(1, mixed_cards())], config()).unwrap();
+    let commander = take_hero(&mut game, 0, 0);
+    place(&mut game, 0, commander, Role::Attacker, 0);
+    hand_card(
+        &mut game,
+        0,
+        card(
+            700,
+            MixedCardKind::Ability {
+                genome_cost: 1,
+                effect: AbilityEffect::SummonSpecial {
+                    hero: 50,
+                    role: Role::Attacker,
+                },
+                heroes: vec![],
+            },
+        ),
+    );
+    to_main(&mut game);
+    game.play_ability(0, 700, 0, None, None).unwrap();
+    assert_eq!(
+        game.commander_id(0),
+        Some(50),
+        "commander identity carries over to the new form"
+    );
+    assert!(game.in_purgatory(0, 0), "the old form is retired to the Purgatórium");
+    assert_ne!(
+        game.phase(),
+        Phase::GameOver,
+        "transforming the commander is not losing it"
+    );
+    assert_eq!(game.hero_role(0, 50), Some(Role::Attacker));
 }
 
 #[test]

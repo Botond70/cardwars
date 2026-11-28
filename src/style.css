@@ -590,6 +590,7 @@ button { font: inherit; }
 .deck-card-info { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .deck-card-name { color: #e7e2d4; font: 500 11px 'DM Sans', sans-serif; }
 .deck-card-kind { color: var(--muted); font: 9px var(--mono); letter-spacing: .4px; }
+.deck-card-owners { color: #8f7440; font: 9px var(--mono); letter-spacing: .4px; }
 .deck-card-stepper { display: flex; align-items: center; gap: 8px; flex: none; }
 .stepper-button { width: 26px; padding: 4px 0; text-align: center; }
 .deck-card-count { min-width: 18px; text-align: center; color: var(--brass); font: 600 11px var(--mono); }

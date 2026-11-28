@@ -2149,7 +2149,8 @@ impl Game {
         if self.phase == Phase::GameOver {
             return;
         }
-        if let Some(hero) = attacker.and_then(|id| self.players[victor].hero_mut(id))
+        if purged
+            && let Some(hero) = attacker.and_then(|id| self.players[victor].hero_mut(id))
             && hero.status == HeroStatus::Active
         {
             let growth: Vec<(i8, i8)> = hero
@@ -2363,7 +2364,11 @@ impl Game {
                 if !definition.roles.contains(role) {
                     return Err(GameError::InvalidRole);
                 }
-                if state.zone_len(*role) >= ZONE_CAPACITY {
+                // The activating hero is replaced by the special form it
+                // summons, freeing its own zone slot in the process.
+                let frees_the_zone = source.role.is_frontline() == role.is_frontline();
+                let effective_len = state.zone_len(*role) - frees_the_zone as usize;
+                if effective_len >= ZONE_CAPACITY {
                     return Err(GameError::ZoneFull(*role));
                 }
             }
@@ -2460,7 +2465,7 @@ impl Game {
                 self.recover_hero(player, target_id.expect("target was checked"))?;
             }
             AbilityEffect::SummonSpecial { hero, role } => {
-                self.summon_special(player, hero, role)?;
+                self.summon_special(player, hero, role, source_id)?;
             }
             AbilityEffect::Block { .. } => {
                 let attack = self.pending_attack.expect("response was checked");
@@ -2542,19 +2547,42 @@ impl Game {
         Ok(())
     }
 
-    /// Puts a special hero onto the field (abilities are the only way in).
-    fn summon_special(&mut self, player: PlayerId, hero: HeroId, role: Role) -> Result<(), GameError> {
-        let state = &mut self.players[player];
+    /// Puts a special hero onto the field in place of `source_id`: the
+    /// activating hero always transforms into the special form its card
+    /// summons, taking over its slot when the new form stays on the same
+    /// kind of zone. The replaced hero is sent to the Purgatórium; if it
+    /// was the commander, the commander identity carries over to the new
+    /// form first, so the transformation is never mistaken for a loss.
+    fn summon_special(
+        &mut self,
+        player: PlayerId,
+        hero: HeroId,
+        role: Role,
+        source_id: HeroId,
+    ) -> Result<(), GameError> {
+        let (old_role, old_slot) = {
+            let state = &self.players[player];
+            let source = state.hero(source_id).ok_or(GameError::UnknownHero(source_id))?;
+            (source.role, source.slot)
+        };
         let slot = if role.is_frontline() {
-            state.pick_slot(None)?
+            if old_role.is_frontline() {
+                old_slot
+            } else {
+                self.players[player].pick_slot(None)?
+            }
         } else {
             0
         };
-        let definition = state
+        let definition = self.players[player]
             .special_reserve
             .remove(&hero)
             .ok_or(GameError::UnknownHero(hero))?;
-        state
+        if self.players[player].commander_id == source_id {
+            self.players[player].commander_id = hero;
+        }
+        self.purge_hero(player, source_id)?;
+        self.players[player]
             .field
             .push(HeroInstance::new(definition, role, slot, self.turn));
         self.events
