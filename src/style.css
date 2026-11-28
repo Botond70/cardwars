@@ -178,6 +178,7 @@ button { font: inherit; }
   transition: bottom .22s cubic-bezier(.2,.8,.3,1), opacity .2s;
 }
 .fan-badge { padding: 2px 6px; border-radius: 999px; background: rgba(127,209,138,.18); color: #a9d2a3; font-size: 10px; }
+.fan-badge-warning { background: rgba(224,144,127,.2); color: #e0907f; }
 .fan-empty { position: absolute; bottom: 30px; left: 0; transform: translateX(-50%); color: #78877c; font-size: 13px; white-space: nowrap; }
 
 /* While something is held, the fans duck below the edge. */
@@ -232,6 +233,12 @@ button { font: inherit; }
   50% { box-shadow: 0 0 0 2px rgba(127,209,138,.9), 0 0 18px 4px rgba(127,209,138,.6), 0 -2px 14px rgba(0,0,0,.45); }
 }
 @keyframes playable-sweep { from { background-position: 150% 0; } to { background-position: -100% 0; } }
+.hand-card.discard-ready { border-color: #e0907f; animation: discard-shimmer 1.6s ease-in-out infinite; }
+.hand-card.discard-ready::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none; background: linear-gradient(110deg, transparent 30%, rgba(224,144,127,.4) 50%, transparent 70%) 0 0 / 250% 100%; animation: playable-sweep 2.4s linear infinite; }
+@keyframes discard-shimmer {
+  0%, 100% { box-shadow: 0 0 0 1px rgba(224,144,127,.55), 0 0 8px 2px rgba(224,144,127,.35), 0 -2px 14px rgba(0,0,0,.45); }
+  50% { box-shadow: 0 0 0 2px rgba(224,144,127,.9), 0 0 18px 4px rgba(224,144,127,.6), 0 -2px 14px rgba(0,0,0,.45); }
+}
 
 /* Heroes in hand */
 .hand-hero-top { width: 100%; display: flex; color: #6e7769; font-size: 10px; }

@@ -9,7 +9,7 @@ use dioxus::prelude::*;
 use gemknight::game::{
     AbilityEffect, Action, AttackView, CardId, DeckList, DrawSource, Game, GameConfig, GameError,
     HERO_DRAW_COST, HeroDefinition, HeroFlags, HeroId, HeroStatus, HeroTrait, ItemEffect,
-    MixedCard, MixedCardKind, Phase, PlayerId, Role, TauntDirection, ZONE_CAPACITY,
+    MAX_HAND_SIZE, MixedCard, MixedCardKind, Phase, PlayerId, Role, TauntDirection, ZONE_CAPACITY,
 };
 use gemknight::game::{Move, catalog_from_yaml, data_fingerprint, deck_limit_violations, decks_from_yaml};
 use gemknight::hero_abilities::Trigger;
@@ -2452,19 +2452,25 @@ fn player_view(game: &Game, player: PlayerId, ctx: &ViewCtx) -> PlayerView {
         .unwrap_or_default()
         .into_iter()
         .map(|card| {
-            let instant = match card.kind {
-                MixedCardKind::Item { .. } => Some(Action::PlayItem {
-                    card: card.id,
-                    target: None,
-                    second_target: None,
-                }),
-                _ => None,
-            }
-            .filter(|&action| game.can_perform(player, action));
+            let discard = Action::DiscardCard { card: card.id };
+            let can_discard = game.can_perform(player, discard);
+            let instant = if can_discard {
+                Some(discard)
+            } else {
+                match card.kind {
+                    MixedCardKind::Item { .. } => Some(Action::PlayItem {
+                        card: card.id,
+                        target: None,
+                        second_target: None,
+                    }),
+                    _ => None,
+                }
+                .filter(|&action| game.can_perform(player, action))
+            };
             CardView {
                 effect: card_effect_text(&card.kind, |id| game.hero_definition(player, id).map(|d| d.name)),
                 owners: card_owners(&card.kind, |id| game.hero_definition(player, id).map(|d| d.name)),
-                playable: playable.contains(&card.id),
+                playable: playable.contains(&card.id) || can_discard,
                 instant,
                 card,
             }
@@ -2805,6 +2811,9 @@ fn Dock(
                 span { class: "fan-label",
                     "HAND {card_count}"
                     if playable > 0 { span { class: "fan-badge", "{playable} PLAYABLE" } }
+                    if card_count > MAX_HAND_SIZE {
+                        span { class: "fan-badge fan-badge-warning", "DISCARD TO {MAX_HAND_SIZE}" }
+                    }
                 }
                 if hand.is_empty() {
                     span { class: "fan-empty", "No cards in hand" }
@@ -3493,6 +3502,9 @@ fn HandCard(card: CardView, active: bool, held: Option<Held>) -> Element {
     } else {
         kind.to_string()
     };
+    let instant = card.instant;
+    let discarding = matches!(instant, Some(Action::DiscardCard { .. }));
+    let verb = if discarding { "DISCARD" } else { verb };
     let playable = active && card.playable;
     let is_held = matches!(held, Some(Held::Card { card, .. }) if card == id)
         || matches!(held, Some(Held::SearchHero { card }) if card == id);
@@ -3503,8 +3515,10 @@ fn HandCard(card: CardView, active: bool, held: Option<Held>) -> Element {
     if is_held {
         classes.push("held".into());
     }
+    if discarding {
+        classes.push("discard-ready".into());
+    }
     let class_name = classes.join(" ");
-    let instant = card.instant;
     let held_card = Held::Card {
         card: id,
         source: None,
@@ -3884,6 +3898,10 @@ fn error_text(err: &GameError) -> String {
         GameError::CannotTaunt => "That hero can't taunt this attack.".into(),
         GameError::Unblockable => "That attack can't be blocked.".into(),
         GameError::NothingToDraw => "There is nothing left to draw.".into(),
+        GameError::HandOverLimit => {
+            format!("Your hand is over the {MAX_HAND_SIZE}-card limit — discard one first.")
+        }
+        GameError::HandWithinLimit => "Your hand isn't over the limit; there's nothing to discard.".into(),
         other => other.to_string(),
     }
 }

@@ -404,11 +404,7 @@ fn DeckEditor(
                 rsx! {
                     HeroPreview {
                         hero,
-                        selected: draft.hero_ids.contains(&id),
                         is_commander: draft.commander == Some(id),
-                        show_commander: true,
-                        on_toggle: toggle_hero.clone(),
-                        on_set_commander: set_commander.clone(),
                         on_close: move |_| overlay.set(None),
                     }
                 }
@@ -422,11 +418,7 @@ fn DeckEditor(
                 rsx! {
                     HeroPreview {
                         hero,
-                        selected: draft.special_hero_ids.contains(&id),
                         is_commander: false,
-                        show_commander: false,
-                        on_toggle: toggle_special.clone(),
-                        on_set_commander: move |_: HeroId| {},
                         on_close: move |_| overlay.set(None),
                     }
                 }
@@ -439,19 +431,8 @@ fn DeckEditor(
             .map(|card| {
                 let effect = card_effect_text(&card.kind, |hero_id| catalog_hero_name(&catalog, hero_id));
                 let owners = card_owners(&card.kind, |hero_id| catalog_hero_name(&catalog, hero_id));
-                let count = draft.card_counts.get(&id).copied().unwrap_or(0);
-                let at_cap = card_total >= MIXED_DECK_SIZE as u32;
                 rsx! {
-                    CardPreview {
-                        card,
-                        count,
-                        at_cap,
-                        effect,
-                        owners,
-                        on_dec: { let adjust_card = adjust_card.clone(); move |id| adjust_card(id, -1) },
-                        on_inc: { let adjust_card = adjust_card.clone(); move |id| adjust_card(id, 1) },
-                        on_close: move |_| overlay.set(None),
-                    }
+                    CardPreview { card, effect, owners, on_close: move |_| overlay.set(None) }
                 }
             }),
     };
@@ -880,16 +861,7 @@ fn ArtworkViewer(hero: HeroDefinition, on_close: EventHandler<()>) -> Element {
 /// the catalog's `HeroDefinition` (base stats, no live role/status/
 /// equipment, which don't apply outside a match).
 #[component]
-fn HeroPreview(
-    hero: HeroDefinition,
-    selected: bool,
-    is_commander: bool,
-    /// Only the main hero grid can name a commander.
-    show_commander: bool,
-    on_toggle: EventHandler<HeroId>,
-    on_set_commander: EventHandler<HeroId>,
-    on_close: EventHandler<()>,
-) -> Element {
+fn HeroPreview(hero: HeroDefinition, is_commander: bool, on_close: EventHandler<()>) -> Element {
     let id = hero.id;
     let roles = hero.roles.iter().map(|role| role_label(*role)).collect::<Vec<_>>().join(" · ");
     let lineage = [&hero.race, &hero.class, &hero.rank]
@@ -959,21 +931,6 @@ fn HeroPreview(
                             }
                         }
                     }
-                    div { class: "deck-editor-actions",
-                        if show_commander && selected {
-                            button {
-                                class: "seat-button seat-secondary",
-                                disabled: is_commander,
-                                onclick: move |_| on_set_commander.call(id),
-                                if is_commander { "COMMANDER" } else { "SET AS COMMANDER" }
-                            }
-                        }
-                        button {
-                            class: "seat-button",
-                            onclick: move |_| on_toggle.call(id),
-                            if selected { "REMOVE FROM DECK" } else { "ADD TO DECK" }
-                        }
-                    }
                 }
             }
         }
@@ -981,21 +938,15 @@ fn HeroPreview(
 }
 
 /// The deckbuilder's "like in game" full-card zoom for a mixed card —
-/// styled like the live board's `CardInspector`, with its own +/− stepper
-/// so a card's copy count can be adjusted while looking at it (ability
-/// cards and equipment included, same as items).
+/// styled like the live board's `CardInspector`. Read-only: adding/
+/// removing copies stays on the [`SelectionMenu`] that opens this.
 #[component]
 fn CardPreview(
     card: MixedCard,
-    count: u32,
-    at_cap: bool,
     effect: String,
     owners: Option<String>,
-    on_dec: EventHandler<CardId>,
-    on_inc: EventHandler<CardId>,
     on_close: EventHandler<()>,
 ) -> Element {
-    let id = card.id;
     let (kind, cost, accent) = match &card.kind {
         MixedCardKind::Ability { genome_cost, .. } => ("ABILITY", format!("{genome_cost} GEN"), "ability"),
         MixedCardKind::Item { .. } => ("ITEM", "FREE".to_string(), "item"),
@@ -1034,21 +985,6 @@ fn CardPreview(
                         p { class: "inspector-card-passive", "{card.text}" }
                     }
                     p { class: "inspector-card-passive", "{effect}" }
-                    div { class: "deck-card-stepper",
-                        button {
-                            class: "seat-button seat-secondary stepper-button",
-                            disabled: count == 0,
-                            onclick: move |_| on_dec.call(id),
-                            "−"
-                        }
-                        span { class: "deck-card-count", "{count}" }
-                        button {
-                            class: "seat-button seat-secondary stepper-button",
-                            disabled: at_cap,
-                            onclick: move |_| on_inc.call(id),
-                            "+"
-                        }
-                    }
                 }
             }
         }
