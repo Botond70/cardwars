@@ -52,7 +52,8 @@ use gemknight_api::{
     AuthResponse, Credentials, DeckId, DeckList, ErrorBody, MatchRecorded, MatchReport, SavedDeck,
     UserId, UserProfile, validate_deck_shape, validate_password, validate_username,
 };
-use gemknight::game::{Game, GameConfig, Move, data_fingerprint};
+use gemknight::card_set::CardSet;
+use gemknight::game::{Game, GameConfig, Move};
 use gemknight::hero_abilities;
 use gemknight_api::MatchId;
 use rand::Rng;
@@ -113,8 +114,11 @@ impl AppState {
 }
 
 /// The game rules the server needs: card ids for checking decks, and the
-/// full card and ability data for running online games.
+/// full card and ability data for running online games. Holds the current
+/// card set, plus any older ones (see [`Rules::with_older_set`]) that
+/// matches recorded with them are rebuilt against.
 pub struct Rules {
+    set: CardSet,
     catalog: Catalog,
     cards_yaml: String,
     abilities: hero_abilities::Catalog,
@@ -123,19 +127,64 @@ pub struct Rules {
     /// The built-in decks, exempt from the per-card copy limit (they're
     /// curated content, not a player's own build).
     presets: Vec<DeckList>,
+    older: HashMap<CardSet, Rules>,
 }
 
 impl Rules {
+    /// Rules for the current card set ([`CardSet::CURRENT`]).
     pub fn from_yaml(cards_yaml: &str, abilities_yaml: &str, decks_yaml: &str) -> Result<Self, String> {
+        Self::for_card_set(CardSet::CURRENT, cards_yaml, abilities_yaml, decks_yaml)
+    }
+
+    fn for_card_set(
+        set: CardSet,
+        cards_yaml: &str,
+        abilities_yaml: &str,
+        decks_yaml: &str,
+    ) -> Result<Self, String> {
         let presets = gemknight::game::decks_from_yaml(decks_yaml)
-            .map_err(|error| format!("invalid deck YAML: {error:?}"))?;
+            .map_err(|error| format!("invalid {set} deck YAML: {error:?}"))?;
         Ok(Self {
-            catalog: Catalog::from_yaml(cards_yaml)?,
+            set,
+            catalog: Catalog::from_yaml(cards_yaml).map_err(|error| format!("{set} cards: {error}"))?,
             cards_yaml: cards_yaml.to_string(),
             abilities: hero_abilities::parse_catalog(abilities_yaml)?,
-            data_version: data_fingerprint(&[cards_yaml, abilities_yaml]),
+            data_version: CardSet::fingerprint(cards_yaml, abilities_yaml),
             presets,
+            older: HashMap::new(),
         })
+    }
+
+    /// Also keeps an older card set, so matches recorded with it still
+    /// rebuild and replay against the cards they were actually played with.
+    pub fn with_older_set(
+        mut self,
+        set: CardSet,
+        cards_yaml: &str,
+        abilities_yaml: &str,
+        decks_yaml: &str,
+    ) -> Result<Self, String> {
+        if set == self.set {
+            return Err(format!("{set} is already the current card set"));
+        }
+        let rules = Self::for_card_set(set, cards_yaml, abilities_yaml, decks_yaml)?;
+        self.older.insert(set, rules);
+        Ok(self)
+    }
+
+    /// The card set new matches are dealt with.
+    pub fn card_set(&self) -> CardSet {
+        self.set
+    }
+
+    /// The rules for `set`. A set this server wasn't given falls back to
+    /// the current one, as every match did before card sets existed.
+    pub(crate) fn for_set(&self, set: CardSet) -> &Rules {
+        if set == self.set {
+            self
+        } else {
+            self.older.get(&set).unwrap_or(self)
+        }
     }
 
     /// Checks a deck's shape and that it names only real cards.
@@ -263,6 +312,8 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              winner_seat INTEGER,
              forfeit INTEGER NOT NULL DEFAULT 0,
              data_version INTEGER NOT NULL DEFAULT 0,
+             card_set TEXT NOT NULL DEFAULT 'legacy',
+             game_version TEXT NOT NULL DEFAULT '',
              created_at INTEGER NOT NULL,
              updated_at INTEGER NOT NULL
          );
@@ -286,6 +337,19 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if !has_data_version {
         conn.execute_batch(
             "ALTER TABLE games ADD COLUMN data_version INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    // A database from before card sets: every match already in it was
+    // played with the legacy cards, which the column's default says.
+    let has_card_set: bool = conn.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('games') WHERE name = 'card_set'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_card_set {
+        conn.execute_batch(
+            "ALTER TABLE games ADD COLUMN card_set TEXT NOT NULL DEFAULT 'legacy';
+             ALTER TABLE games ADD COLUMN game_version TEXT NOT NULL DEFAULT '';",
         )?;
     }
     Ok(())
@@ -797,8 +861,9 @@ fn store_demo(conn: &Connection, players: [UserId; 2], report: &MatchReport<Move
     let when = now();
     conn.execute(
         "INSERT INTO games
-             (host_id, guest_id, status, seed, host_deck, guest_deck, winner_seat, forfeit, data_version, created_at, updated_at)
-         VALUES (?1, ?2, 'finished', ?3, ?4, ?5, ?6, 0, ?7, ?8, ?8)",
+             (host_id, guest_id, status, seed, host_deck, guest_deck, winner_seat, forfeit, data_version,
+              card_set, game_version, created_at, updated_at)
+         VALUES (?1, ?2, 'finished', ?3, ?4, ?5, ?6, 0, ?7, ?9, ?10, ?8, ?8)",
         params![
             players[0],
             players[1],
@@ -808,6 +873,9 @@ fn store_demo(conn: &Connection, players: [UserId; 2], report: &MatchReport<Move
             report.winner as i64,
             report.data_version as i64,
             when,
+            // An unknown or missing set is stored as legacy.
+            CardSet::from_id(&report.card_set).id(),
+            report.game_version.chars().take(32).collect::<String>(),
         ],
     )?;
     let id = conn.last_insert_rowid();
@@ -819,4 +887,97 @@ fn store_demo(conn: &Connection, players: [UserId; 2], report: &MatchReport<Move
         )?;
     }
     Ok(id)
+}
+
+#[cfg(test)]
+mod card_set_tests {
+    use super::*;
+
+    const CARDS: &str = include_str!("../../data/cards.yaml");
+    const CARDS_LEGACY: &str = include_str!("../../data/cards_legacy.yaml");
+    const ABILITIES: &str = include_str!("../../data/abilities.yaml");
+    const DECKS: &str = include_str!("../../data/decks.yaml");
+    const DECKS_LEGACY: &str = include_str!("../../data/decks_legacy.yaml");
+
+    fn rules() -> Rules {
+        Rules::from_yaml(CARDS, ABILITIES, DECKS)
+            .unwrap()
+            .with_older_set(CardSet::Legacy, CARDS_LEGACY, ABILITIES, DECKS_LEGACY)
+            .unwrap()
+    }
+
+    #[test]
+    fn matches_from_before_card_sets_are_legacy() {
+        let conn = Connection::open_in_memory().unwrap();
+        // The `games` table as it was before card sets.
+        conn.execute_batch(
+            "CREATE TABLE games (
+                 id INTEGER PRIMARY KEY, host_id INTEGER NOT NULL, guest_id INTEGER,
+                 status TEXT NOT NULL, seed INTEGER NOT NULL, host_deck TEXT NOT NULL,
+                 guest_deck TEXT, winner_seat INTEGER, forfeit INTEGER NOT NULL DEFAULT 0,
+                 data_version INTEGER NOT NULL DEFAULT 0,
+                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+             INSERT INTO games (host_id, status, seed, host_deck, created_at, updated_at)
+                 VALUES (1, 'finished', 1, '{}', 0, 0);",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let (set, version): (String, String) = conn
+            .query_row("SELECT card_set, game_version FROM games", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(CardSet::from_id(&set), CardSet::Legacy);
+        assert_eq!(version, "");
+        // Migrating again is a no-op.
+        migrate(&conn).unwrap();
+    }
+
+    #[test]
+    fn each_card_set_deals_its_own_cards() {
+        let rules = rules();
+        assert_eq!(rules.card_set(), CardSet::V10);
+        let legacy = rules.for_set(CardSet::Legacy);
+        let current = rules.for_set(CardSet::V10);
+        assert_eq!(legacy.card_set(), CardSet::Legacy);
+        assert_eq!(current.card_set(), CardSet::V10);
+
+        let decks = |yaml| -> [DeckList; 2] {
+            gemknight::game::decks_from_yaml(yaml).unwrap().try_into().unwrap()
+        };
+        let old = legacy.build_game(decks(DECKS_LEGACY), 5).unwrap();
+        let new = current.build_game(decks(DECKS), 5).unwrap();
+        // Leo Gulae (101) changed in v10; the legacy copy keeps its old
+        // stats under a `_legacy` name.
+        let old_leo = old.hero_definition(1, 101).unwrap();
+        let new_leo = new.hero_definition(1, 101).unwrap();
+        assert_eq!((old_leo.name.as_str(), old_leo.attack, old_leo.defense), ("Leo Gulae_legacy", 26, 16));
+        assert_eq!((new_leo.name.as_str(), new_leo.attack, new_leo.defense), ("Leo Gulae", 30, 22));
+    }
+
+    #[test]
+    fn legacy_decks_with_retired_cards_still_build_for_replays() {
+        // The legacy Lidércek preset uses cards v10 dropped (2105, 2106,
+        // 4010): the legacy set still knows them, v10 doesn't.
+        let rules = rules();
+        let preset = gemknight::game::decks_from_yaml(DECKS_LEGACY).unwrap();
+        assert!(rules.for_set(CardSet::Legacy).check_deck(&preset[1]).is_ok());
+        assert!(rules.for_set(CardSet::V10).check_deck(&preset[1]).is_err());
+    }
+
+    #[test]
+    fn an_unloaded_set_falls_back_to_the_current_one() {
+        let rules = Rules::from_yaml(CARDS, ABILITIES, DECKS).unwrap();
+        assert_eq!(rules.for_set(CardSet::Legacy).card_set(), CardSet::V10);
+    }
+
+    #[test]
+    fn the_legacy_set_replays_matches_recorded_before_it_was_frozen() {
+        let rules = rules();
+        let legacy = rules.for_set(CardSet::Legacy);
+        // The fingerprint the last pre-v10 build recorded.
+        assert!(CardSet::Legacy.replays_exactly(7_171_639_164_274_991_370, legacy.data_version));
+        assert!(CardSet::Legacy.replays_exactly(legacy.data_version, legacy.data_version));
+        assert!(!CardSet::V10.replays_exactly(7_171_639_164_274_991_370, rules.data_version));
+    }
 }

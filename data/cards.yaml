@@ -1,4 +1,7 @@
-# Sample cards from GemKnight_kartyak_no_archetype_v2.xlsx.
+# Card set v10 (card_set: v10) — the CURRENT cards, from
+# GemKnight_kartyak_no_archetype_v10.xlsx. They replace the legacy set
+# (cards_legacy.yaml), which stays frozen for old replays. A card keeps its
+# id across sets when it is the same card, even if its numbers changed.
 #
 # Names and texts are copied from the sheet. `text` is what the card says;
 # `effect` / `traits` are the parts the engine enforces. Effects of type
@@ -183,7 +186,7 @@ abilities:
     text: "Ha aktiválják ezt a képességet"
     effect: { type: manual }
 
-  # -- George Citrinion -----------------------------------------------------
+  # -- George Achatellus ----------------------------------------------------
   - id: 2025
     name: Image Prison
     heroes: [7]
@@ -258,21 +261,50 @@ abilities:
     limit: 0
     text: "Válassz ki 2 Lidérc hőst a frontvonalról, küldd a purgatóriumba, majd az aktiváló hős megkapja ezek támadó és védelmi pontjait."
     effect: { type: sacrifice, race: Lidérc, count: 2 }
-  - id: 2105
-    name: Árnyékfátyol
-    heroes: [101, 150, 151, 152, 153]
+  # -- Arbmortus (new in v10) -------------------------------------------------
+  # Most of their effects aren't enforced yet; players apply them by hand.
+  - id: 2201
+    name: Furor Silvae
+    heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
     genome_cost: 2
     limit: 0
-    text: "Az árnyak közé rejtve elkerüli a következő támadást."
-    effect: { type: block, self_only: true }
-  - id: 2106
-    name: Karmok Csapása
-    heroes: [102, 103, 104, 105, 106, 107, 108, 109]
+    text: "Támadó. Minden más saját aktív Arbmortus után +4 ATK, maximum +16. Ha az ATK meghaladja a célpont DEF-jét, a célpont azonnal Purgatóriumba kerül."
+    effect: { type: manual }
+  - id: 2202
+    name: Cortex Aeternus
+    heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
+    genome_cost: 1
+    limit: 0
+    text: "Reaction. A megtámadott Arbmortus +6 DEF-et kap a következő előkészítő fázisig."
+    effect: { type: manual }
+  - id: 2203
+    name: Custodia Succini
+    heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
     genome_cost: 2
     limit: 0
-    text: "Éles karmokkal sebzi meg az ellenfél egy Hősét."
-    effect: { type: attack, power: 8 }
-
+    text: "Reaction. A megtámadott Borostyánszív immunis a támadásokra a következő előkészítő fázisig."
+    effect: { type: manual }
+  - id: 2204
+    name: Vita Terrae
+    heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
+    genome_cost: 1
+    limit: 0
+    text: "Támogató. Egy aktív Arbmortus használhatja. Azonnal +3 ellátmány."
+    effect: { type: manual }
+  - id: 2205
+    name: Radix Impalement
+    heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
+    genome_cost: 1
+    limit: 0
+    text: "Támadó. +6 ATK az adott támadásra."
+    effect: { type: attack, power: 6 }
+  - id: 2206
+    name: Toxicum Silvae
+    heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
+    genome_cost: 2
+    limit: 0
+    text: "Támadó. A célpont −6 DEF-et kap a következő saját előkészítő fázisáig. Nem halmozható."
+    effect: { type: manual }
 items:
   - id: 4001
     name: Csata Kürt
@@ -322,12 +354,11 @@ items:
     text: "Válassz ki 2 zónát a frontvonalon, az ellenfél ebben a körben nem támadhatja az ott lévő hősöket."
     reaction: true
     effect: { type: protect, zones: 2 }
-  - id: 4010
-    name: Lélekfalás
+  - id: 4011
+    name: Nyílzápor
     limit: 0
-    text: "Egy elpusztított Hős lelkét felfalva 3 Genomot nyer vissza."
-    effect: { type: restore_genome, amount: 3 }
-
+    text: "Neutrális. 2 ellátmányért 6 ATK-kal támadhat 2 Support zónában lévő hőst. Körönként egyszer újraaktiválható, 2 ellátmányért."
+    effect: { type: manual }
 # Velora, Silen, Smaragd páncél, Mirravelis and Opál páncél belong to Luna
 # and Lana Smaragon and Chery Opalot, who have no hero card yet.
 equipment:
@@ -444,8 +475,11 @@ heroes:
     upkeep_cost: 4
     supply_production: 3
     limit: 0
+    passive: "Ha Baron Ciambron a pályán van, minden Lovag védelme +6-tal nő."
+    traits:
+      - { type: class_defense_aura, class: Lovag, amount: 6 }
   - id: 7
-    name: George Citrinion
+    name: George Achatellus
     race: Ember
     archetype: Lovagrend
     class: Lovag
@@ -493,7 +527,7 @@ heroes:
     traits:
       - { type: genome_aura, amount: 1 }
   - id: 10
-    name: Burt Rodovit
+    name: Burt Rodonit
     race: Ember
     archetype: Lovagrend
     class: Lovag
@@ -506,6 +540,24 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
+    passive: "Ha Rosemarry Rodonit a pályán van, a védelme +10-zel nő."
+    traits:
+      - { type: with_allies_defense, names: [Rosemarry Rodonit], amount: 10 }
+  - id: 12
+    name: Rosemarry Rodonit
+    race: Ember
+    archetype: Lovagrend
+    class: Lovag
+    roles: [attacker]
+    attack: 18
+    defense: 10
+    genome: 5
+    upkeep_cost: 2
+    supply_production: 0
+    limit: 0
+    passive: "Ha Burt Rodonit a pályán van, a támadópontja +10-zel nő."
+    traits:
+      - { type: with_allies_attack, names: [Burt Rodonit], amount: 10 }
   # A merchant, so both decks may hire him.
   - id: 11
     name: Theodor Monteo
@@ -528,8 +580,8 @@ heroes:
     class: Harcos
     rank: Alparancsnok
     roles: [attacker]
-    attack: 26
-    defense: 16
+    attack: 30
+    defense: 22
     genome: 6
     upkeep_cost: 3
     supply_production: 0
@@ -544,8 +596,8 @@ heroes:
     archetype: Lidércek
     class: Harcos
     roles: [attacker]
-    attack: 6
-    defense: 4
+    attack: 10
+    defense: 8
     genome: 3
     upkeep_cost: 1
     supply_production: 0
@@ -559,8 +611,8 @@ heroes:
     archetype: Lidércek
     class: Harcos
     roles: [attacker]
-    attack: 8
-    defense: 4
+    attack: 12
+    defense: 8
     genome: 3
     upkeep_cost: 1
     supply_production: 0
@@ -574,8 +626,8 @@ heroes:
     archetype: Lidércek
     class: Harcos
     roles: [attacker]
-    attack: 4
-    defense: 2
+    attack: 8
+    defense: 6
     genome: 3
     upkeep_cost: 1
     supply_production: 0
@@ -590,8 +642,8 @@ heroes:
     class: Harcos
     roles: [attacker, defender]
     taunt: left
-    attack: 6
-    defense: 10
+    attack: 10
+    defense: 14
     genome: 3
     upkeep_cost: 1
     supply_production: 0
@@ -605,8 +657,8 @@ heroes:
     archetype: Lidércek
     class: Harcos
     roles: [attacker]
-    attack: 6
-    defense: 4
+    attack: 10
+    defense: 8
     genome: 3
     upkeep_cost: 1
     supply_production: 0
@@ -660,6 +712,134 @@ heroes:
     traits:
       - { type: guardian }
 
+  # -- Arbmortus (new in v10) -------------------------------------------------
+  # Their passives (and the Borostyánszív summons) are shown to the players
+  # and resolved by hand for now.
+  - id: 201
+    name: Arbmortus Queen
+    race: Arbmortus
+    archetype: Arbmortus
+    rank: Parancsnok
+    roles: [attacker]
+    attack: 36
+    defense: 42
+    genome: 4
+    upkeep_cost: 3
+    supply_production: 7
+    limit: 0
+    passive: "Első Purgatóriumba kerülésekor megidézi Queen Borostyánszívét. Parancsnokként: körönként 7 ellátmányt termel."
+  - id: 202
+    name: Arbmortus Quercor
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [defender]
+    taunt: both
+    attack: 10
+    defense: 22
+    genome: 2
+    upkeep_cost: 2
+    supply_production: 0
+    limit: 0
+    passive: "Normál támadások ellen +6 DEF. Első Purgatóriumba kerülésekor megidézi Quercor Borostyánszívét."
+  - id: 203
+    name: Arbmortus Fraxion
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [attacker]
+    attack: 20
+    defense: 12
+    genome: 2
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Azonos ATK és DEF esetén csak a célpont kerül Down állapotba. Első Purgatóriumba kerülésekor megidézi Fraxion Borostyánszívét."
+  - id: 204
+    name: Arbmortus Salixor
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [defender]
+    taunt: both
+    attack: 8
+    defense: 16
+    genome: 3
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Feltámadás után +6 DEF a következő saját előkészítő fázisig. Első Purgatóriumba kerülésekor megidézi Salixor Borostyánszívét."
+  - id: 205
+    name: Arbmortus Betularis
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [attacker]
+    attack: 14
+    defense: 10
+    genome: 2
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Idézés vagy feltámadás utáni első normál támadása +6 ATK. Első Purgatóriumba kerülésekor megidézi Betularis Borostyánszívét."
+  - id: 206
+    name: Arbmortus Taxurion
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [attacker]
+    attack: 16
+    defense: 12
+    genome: 3
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "A célpont −4 DEF-et kap a következő saját előkészítő fázisig. Nem halmozható. Első Purgatóriumba kerülésekor megidézi Taxurion Borostyánszívét."
+  - id: 207
+    name: Arbmortus Cedrath
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [defender]
+    taunt: both
+    attack: 12
+    defense: 24
+    genome: 3
+    upkeep_cost: 2
+    supply_production: 0
+    limit: 0
+    passive: "Minden más saját aktív Arbmortus +4 DEF-et kap. Nem halmozható. Első Purgatóriumba kerülésekor megidézi Cedrath Borostyánszívét."
+  - id: 208
+    name: Arbmortus Ulmor
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [defender]
+    taunt: both
+    attack: 10
+    defense: 20
+    genome: 2
+    upkeep_cost: 2
+    supply_production: 0
+    limit: 0
+    passive: "Képességalapú támadások ellen +6 DEF. Első Purgatóriumba kerülésekor megidézi Ulmor Borostyánszívét."
+  - id: 209
+    name: Arbmortus Fagorus
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [attacker]
+    attack: 22
+    defense: 14
+    genome: 2
+    upkeep_cost: 2
+    supply_production: 0
+    limit: 0
+    passive: "Minden más saját aktív Arbmortus után +2 ATK. Maximum +8 ATK. Első Purgatóriumba kerülésekor megidézi Fagorus Borostyánszívét."
+  - id: 210
+    name: Arbmortus Populath
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [attacker]
+    attack: 12
+    defense: 8
+    genome: 1
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Feltámadásonként tartósan +2 ATK és +2 DEF. Maximum +6 ATK és +6 DEF. Első Purgatóriumba kerülésekor megidézi Populath Borostyánszívét."
 special_heroes:
   - id: 50
     name: Baron Ciambron (Giganto Brachius Lacertus)
@@ -708,8 +888,8 @@ special_heroes:
     class: Harcos
     rank: Alparancsnok
     roles: [attacker]
-    attack: 30
-    defense: 16
+    attack: 36
+    defense: 22
     genome: 7
     upkeep_cost: 3
     supply_production: 0
@@ -723,8 +903,8 @@ special_heroes:
     class: Harcos
     rank: Lovagparancsnok
     roles: [attacker]
-    attack: 30
-    defense: 20
+    attack: 36
+    defense: 28
     genome: 8
     upkeep_cost: 4
     supply_production: 0
@@ -738,8 +918,8 @@ special_heroes:
     class: Harcos
     rank: Lovagparancsnok
     roles: [attacker]
-    attack: 38
-    defense: 28
+    attack: 46
+    defense: 38
     genome: 9
     upkeep_cost: 4
     supply_production: 0
@@ -753,11 +933,139 @@ special_heroes:
     class: Harcos
     rank: Legenda
     roles: [attacker]
-    attack: 54
-    defense: 44
+    attack: 60
+    defense: 52
     genome: 10
     upkeep_cost: 5
     supply_production: 0
     limit: 0
     passive: "A támadását nem lehet elkerülni."
     traits: [{ type: unavoidable }]
+  # -- Arbmortus Borostyánszív (amber hearts, new in v10) ---------------------
+  - id: 250
+    name: Queen Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Queen aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Queen azonnal meghal."
+  - id: 251
+    name: Quercor Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Quercor aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Quercor azonnal meghal."
+  - id: 252
+    name: Fraxion Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Fraxion aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Fraxion azonnal meghal."
+  - id: 253
+    name: Salixor Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Salixor aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Salixor azonnal meghal."
+  - id: 254
+    name: Betularis Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Betularis aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Betularis azonnal meghal."
+  - id: 255
+    name: Taxurion Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Taxurion aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Taxurion azonnal meghal."
+  - id: 256
+    name: Cedrath Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Cedrath aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Cedrath azonnal meghal."
+  - id: 257
+    name: Ulmor Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Ulmor aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Ulmor azonnal meghal."
+  - id: 258
+    name: Fagorus Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Fagorus aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Fagorus azonnal meghal."
+  - id: 259
+    name: Populath Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Populath aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Populath azonnal meghal."
+
+# Battlefields (Csataterek), new in v10. The engine has no battlefields yet;
+# they're listed so the card data is complete.
+battlefields:
+  - { id: 9001, name: Arbmortus erdő, text: "A csata kezdetén minden hős 2 Genomot veszít, kivéve az Arbmortus hősöket." }
+  - { id: 9002, name: Tömegsírok mezeje, text: "Minden Lidérc +4 ATK-ot kap." }
+  - { id: 9003, name: Gyakorlópálya, text: "Minden Lovag hős +2 ATK-ot és +2 DEF-et kap." }

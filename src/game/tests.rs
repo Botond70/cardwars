@@ -1406,6 +1406,62 @@ fn table_traits_adjust_stats() {
 }
 
 #[test]
+fn v10_defense_traits_adjust_stats() {
+    let mut game = start_game();
+    let mut burt = take_hero(&mut game, 0, 1);
+    burt.class = "Lovag".into();
+    burt.traits = vec![HeroTrait::WithAlliesDefense {
+        names: vec!["Rosemarry Rodonit".into()],
+        amount: 10,
+    }];
+    let base = burt.defense as u16;
+    place(&mut game, 0, burt, Role::Defender, 0);
+    assert_eq!(game.hero_defense(0, 1), Some(base));
+
+    let mut rosemarry = hero(2, Role::Attacker, 3, 2);
+    rosemarry.name = "Rosemarry Rodonit".into();
+    place(&mut game, 0, rosemarry, Role::Attacker, 1);
+    assert_eq!(game.hero_defense(0, 1), Some(base + 10));
+
+    let mut baron = hero(3, Role::Attacker, 3, 4);
+    baron.class = "Lovag".into();
+    baron.traits = vec![HeroTrait::ClassDefenseAura {
+        class: "Lovag".into(),
+        amount: 6,
+    }];
+    place(&mut game, 0, baron, Role::Attacker, 2);
+    assert_eq!(game.hero_defense(0, 3), Some(10), "the aura includes itself");
+    assert_eq!(game.hero_defense(0, 1), Some(base + 16), "other Lovag heroes gain it");
+    assert_eq!(game.hero_defense(0, 2), Some(2), "other classes are unaffected");
+}
+
+#[test]
+fn every_card_set_and_its_presets_load() {
+    use crate::card_set::CardSet;
+    let read = |file: &str| {
+        std::fs::read_to_string(format!("{}/data/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    };
+    for set in CardSet::ALL {
+        let mut game = Game::from_yaml_strs(&read(set.cards_file()), &read(set.decks_file()), config())
+            .unwrap_or_else(|error| panic!("{set}: {error:?}"));
+        game.load_hero_abilities_str(&read(set.abilities_file()))
+            .unwrap_or_else(|error| panic!("{set}: {error:?}"));
+        let catalog = catalog_from_yaml(&read(set.cards_file())).unwrap();
+        let names: Vec<&str> = catalog
+            .heroes
+            .iter()
+            .chain(&catalog.special_heroes)
+            .map(|hero| hero.name.as_str())
+            .collect();
+        let legacy_names = names.iter().filter(|name| name.ends_with("_legacy")).count();
+        match set {
+            CardSet::Legacy => assert!(legacy_names > 0, "changed cards carry a _legacy suffix"),
+            _ => assert_eq!(legacy_names, 0, "{set} has no _legacy cards"),
+        }
+    }
+}
+
+#[test]
 fn summon_with_brings_companions() {
     let mut first = setup(0, mixed_cards());
     let mut giant = hero(50, Role::Attacker, 9, 9);

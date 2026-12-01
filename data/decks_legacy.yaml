@@ -1,0 +1,43 @@
+# LEGACY preset decks (card_set: legacy) — frozen; see cards_legacy.yaml.
+# Repeat a card id to put several copies in a mixed deck (40 cards each).
+players:
+  # Lovagrend: Moris Jadelion commands the knights.
+  - name: Lovagrend
+    commander: 1
+    hero_ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    special_hero_ids: [50, 51, 52]
+    card_ids: [
+      # abilities (25)
+      2001, 2002, 2004, 2006, 2007, 2008, 2009, 2010, 2011, 2013,
+      2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023,
+      2025, 2026, 2028, 2029, 2030,
+      # equipment (9)
+      3001, 3003, 3004, 3005, 3006, 3007, 3010, 3012, 3014,
+      # items (6)
+      4001, 4002, 4003, 4005, 4008, 4009,
+    ]
+
+  # Lidércek: Leo Gulae commands the wraiths. 14 sample cards suit them, at
+  # up to 3 copies each (the standard limit from cards.yaml).
+  - name: Lidércek
+    commander: 101
+    hero_ids: [101, 102, 103, 104, 105, 106, 107, 108, 109, 11]
+    special_hero_ids: [150, 151, 152, 153]
+    card_ids: [
+      # abilities (17)
+      2101, 2101, 2101,
+      2102, 2102, 2102,
+      2103, 2103,
+      2104, 2104, 2104,
+      2105, 2105, 2105,
+      2106, 2106, 2106,
+      # items (23)
+      4003, 4003, 4003,
+      4004, 4004,
+      4005, 4005, 4005,
+      4006, 4006, 4006,
+      4007, 4007, 4007,
+      4008, 4008, 4008,
+      4009, 4009, 4009,
+      4010, 4010, 4010,
+    ]

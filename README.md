@@ -41,7 +41,7 @@ In the lobby each seat logs in, registers or plays as a guest, then picks a deck
 
 Switch the lobby to **Online** to play someone on another computer. Log in, pick a deck, then **Open a match** and wait, or **Join** one from the open list. Your unfinished matches are listed under *games in progress*, so leaving with **⌂ Lobby** loses nothing; **⚑ Forfeit** gives the match away.
 
-How it works: both computers deal the same game from the two decks and the match's seed (`GameConfig::seed`), then apply the same ordered move log (`game::Move`). The server runs the rules engine too, so it refuses illegal or out-of-turn moves and records the result when the game ends. Clients poll for the opponent's moves twice a second. Both players and the server need identical `cards.yaml` and `abilities.yaml`; the lobby refuses to start a match if they differ.
+How it works: both computers deal the same game from the two decks and the match's seed (`GameConfig::seed`), then apply the same ordered move log (`game::Move`). The server runs the rules engine too, so it refuses illegal or out-of-turn moves and records the result when the game ends. Clients poll for the opponent's moves twice a second. Both players and the server need identical `cards.yaml` and `abilities.yaml`; the lobby refuses to start a match if they differ. New matches always use the current card set.
 
 Each client holds the full game, so a modified client could read the opponent's hand. That's acceptable between friends; a public server would need to send each player only what they may see.
 
@@ -76,6 +76,17 @@ Rules beyond the compact rulebook:
 `data/cards.yaml` defines ability, item, equipment, hero, and special hero cards. Commanders are not a separate card type: each deck lists its commander in `hero_ids` and uses `commander` to designate which listed hero is anointed. `data/decks.yaml` also lists the mixed deck using `card_ids` and the special roster using `special_hero_ids`. Every ID is resolved against the catalog before the game starts. The example mixed decks each contain 40 unique cards. Special-summon abilities are player-specific so they point to a hero in that player's special reserve.
 
 Load the shipped files with `Game::from_yaml_files("data/cards.yaml", "data/decks.yaml", config)`. The loader also accepts YAML strings through `Game::from_yaml_strs`, useful for tests and generated content. YAML parse errors, duplicate catalog IDs, and unknown deck references are returned as `GameError::InvalidSetup`.
+
+### Versions
+
+Two things are versioned (see `CHANGELOG.md` and `src/card_set.rs`):
+
+- **Game version**: the crate version in `Cargo.toml` (`card_set::GAME_VERSION`), currently 0.2.0.
+- **Card set**: which card data a match is dealt with. The current set is **v10** (`data/cards.yaml`, `data/decks.yaml`). The previous cards are frozen as the **legacy** set (`data/cards_legacy.yaml`, `data/decks_legacy.yaml`). Cards that v10 changed keep their ids there but carry a `_legacy` suffix on their name. Both sets share `data/abilities.yaml`.
+
+Every match records its card set and game version (`games.card_set`, `games.game_version`). Replays and resumed online matches always rebuild against the recorded set. Any match recorded before card sets existed, or with an unknown set, counts as legacy. Never edit a frozen set: that changes how old replays play.
+
+To release a new card set: copy the current files to `<file>_<old set id>.yaml`, add a `CardSet` variant with its files, point `CardSet::CURRENT` at the new set, bump the game version, and note it in `CHANGELOG.md`. The server takes the legacy files from `GEMKNIGHT_CARDS_LEGACY` / `GEMKNIGHT_DECKS_LEGACY` (default `data/cards_legacy.yaml` / `data/decks_legacy.yaml`).
 
 Card effects use tagged mappings. Hero definitions are catalog entries, and deck files select them by ID:
 

@@ -119,7 +119,7 @@ fn catalog_hero_name(catalog: &CardCatalog, id: HeroId) -> Option<String> {
 pub fn DeckbuilderScreen(token: String, on_close: EventHandler<()>) -> Element {
     let client = use_context::<Client>();
     let catalog = use_hook(|| {
-        catalog_from_yaml(&crate::read_data("cards.yaml"))
+        catalog_from_yaml(&crate::read_data(gemknight::card_set::CardSet::CURRENT.cards_file()))
             .expect("bundled cards.yaml should be valid")
     });
     let mut decks = use_signal(|| None::<Result<Vec<SavedDeck>, String>>);

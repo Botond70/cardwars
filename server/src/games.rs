@@ -11,6 +11,7 @@ use std::collections::hash_map::Entry;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use gemknight::card_set::{CardSet, GAME_VERSION};
 use gemknight::game::{Game, Move};
 use gemknight_api::{
     DeckChoiceBody, DeckList, MatchId, MatchInfo, MatchStatus, MatchUpdate, MoveAccepted, MovePost,
@@ -48,6 +49,10 @@ struct MatchRow {
     /// creation (online) or reported (hot-seat) time, not the server's
     /// current one, so an old demo still flags itself after a data update.
     data_version: u64,
+    /// The card set the match was dealt with; legacy for every match from
+    /// before card sets existed.
+    card_set: CardSet,
+    game_version: String,
     /// The room's last update (unix seconds): when it finished, for a
     /// finished match.
     updated_at: i64,
@@ -76,6 +81,8 @@ impl MatchRow {
             forfeit: self.forfeit,
             finished_at: self.updated_at,
             data_version: self.data_version,
+            card_set: self.card_set.id().to_string(),
+            game_version: self.game_version.clone(),
         }
     }
 
@@ -85,7 +92,8 @@ impl MatchRow {
 }
 
 const MATCH_COLUMNS: &str = "g.id, g.status, g.host_id, g.guest_id, h.username, u.username,
-     g.host_deck, g.guest_deck, g.seed, g.winner_seat, g.forfeit, g.data_version, g.updated_at
+     g.host_deck, g.guest_deck, g.seed, g.winner_seat, g.forfeit, g.data_version, g.updated_at,
+     g.card_set, g.game_version
      FROM games g JOIN users h ON h.id = g.host_id LEFT JOIN users u ON u.id = g.guest_id";
 
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MatchRow> {
@@ -103,6 +111,8 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MatchRow> {
         forfeit: row.get(10)?,
         data_version: row.get::<_, i64>(11)? as u64,
         updated_at: row.get(12)?,
+        card_set: CardSet::from_id(&row.get::<_, String>(13)?),
+        game_version: row.get(14)?,
     })
 }
 
@@ -157,7 +167,10 @@ fn rebuild(conn: &Connection, rules: &Rules, row: &MatchRow) -> ApiResult<Game> 
     let decks = row
         .both_decks()
         .ok_or_else(|| ApiError::bad_request("That match hasn't started."))?;
-    let mut game = rules.build_game(decks, row.seed).map_err(ApiError::internal)?;
+    let mut game = rules
+        .for_set(row.card_set)
+        .build_game(decks, row.seed)
+        .map_err(ApiError::internal)?;
     for (index, entry) in load_moves(conn, row.id, 0)?.into_iter().enumerate() {
         game.apply_move(entry.seat, entry.mv).map_err(|error| {
             ApiError::internal(format!("match {} move {index} no longer applies: {error:?}", row.id))
@@ -319,9 +332,17 @@ pub(crate) async fn create(
     let seed: u64 = rand::rng().random();
     let deck = serde_json::to_string(&body.deck).map_err(ApiError::internal)?;
     conn.execute(
-        "INSERT INTO games (host_id, status, seed, host_deck, data_version, created_at, updated_at)
-         VALUES (?1, 'waiting', ?2, ?3, ?4, ?5, ?5)",
-        params![user.id, seed as i64, deck, state.rules.data_version as i64, now()],
+        "INSERT INTO games (host_id, status, seed, host_deck, data_version, card_set, game_version, created_at, updated_at)
+         VALUES (?1, 'waiting', ?2, ?3, ?4, ?6, ?7, ?5, ?5)",
+        params![
+            user.id,
+            seed as i64,
+            deck,
+            state.rules.data_version as i64,
+            now(),
+            state.rules.card_set().id(),
+            GAME_VERSION,
+        ],
     )?;
     let row = load_row(&conn, conn.last_insert_rowid())?;
     Ok((StatusCode::CREATED, Json(row.info(0))))
@@ -334,13 +355,12 @@ pub(crate) async fn join(
     Path(id): Path<MatchId>,
     Json(body): Json<DeckChoiceBody>,
 ) -> ApiResult<Json<MatchInfo>> {
-    state
-        .rules
-        .validate_for_play(&body.deck)
-        .map_err(ApiError::bad_request)?;
     let mut games = state.games();
     let conn = state.db();
     let mut row = load_row(&conn, id)?;
+    // The guest plays with the cards the room was opened with.
+    let rules = state.rules.for_set(row.card_set);
+    rules.validate_for_play(&body.deck).map_err(ApiError::bad_request)?;
     if row.status != MatchStatus::Waiting {
         return Err(ApiError::new(StatusCode::CONFLICT, "That match has already started."));
     }
@@ -350,8 +370,7 @@ pub(crate) async fn join(
     let host_deck = row.decks[0]
         .clone()
         .ok_or_else(|| ApiError::internal(format!("match {id} lost its host deck")))?;
-    let game = state
-        .rules
+    let game = rules
         .build_game([host_deck, body.deck.clone()], row.seed)
         .map_err(ApiError::bad_request)?;
     let deck = serde_json::to_string(&body.deck).map_err(ApiError::internal)?;

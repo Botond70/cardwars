@@ -189,6 +189,13 @@ pub struct MatchReport<M> {
     /// with. Stored alongside the match so a demo watched later — maybe
     /// after the game's data has changed — can be checked against it.
     pub data_version: u64,
+    /// Id of the card set the game was dealt with (`gemknight::card_set`).
+    /// Missing (an older client) means the legacy set.
+    #[serde(default)]
+    pub card_set: String,
+    /// The reporting client's game version.
+    #[serde(default)]
+    pub game_version: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,6 +270,15 @@ pub struct MatchInfo {
     /// demo keeps whatever value it was recorded with, so it still reads
     /// right after the game's data changes.
     pub data_version: u64,
+    /// Id of the card set the match was dealt with, which a replay must
+    /// rebuild it against (`gemknight::card_set`). Empty (an older server)
+    /// means the legacy set, as does every match from before sets existed.
+    #[serde(default)]
+    pub card_set: String,
+    /// The game version that recorded the match; empty if it predates
+    /// game versions.
+    #[serde(default)]
+    pub game_version: String,
 }
 
 /// `GET /api/games/{id}?since=n`: the match and every move from `since` on.

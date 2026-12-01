@@ -250,6 +250,8 @@ async fn match_results_need_both_players_and_update_records() {
         full_decks: [fake_deck("Lovagrend"), fake_deck("Lidércek")],
         moves: vec![],
         data_version: 999,
+        card_set: "v10".into(),
+        game_version: "0.2.0".into(),
     };
 
     let (status, _) = call(&app, "POST", "/api/matches", None, Some(report([alice.token.clone(), "forged".into()], 0))).await;
@@ -286,6 +288,9 @@ async fn hot_seat_matches_become_watchable_demos() {
         full_decks: [fake_deck("Lovagrend"), fake_deck("Lidércek")],
         moves: moves.clone(),
         data_version: 777,
+        // An older client that doesn't know about card sets.
+        card_set: String::new(),
+        game_version: String::new(),
     };
     let (status, body) = call(&app, "POST", "/api/matches", None, Some(report)).await;
     assert_eq!(status, StatusCode::CREATED);
@@ -304,6 +309,10 @@ async fn hot_seat_matches_become_watchable_demos() {
         demos[0].data_version, 777,
         "a demo keeps the data version it was recorded with, not the server's current one"
     );
+    assert_eq!(
+        demos[0].card_set, "legacy",
+        "a report without a card set was played with the legacy cards"
+    );
 
     let path = format!("/api/games/{}?since=0", recorded.demo_id);
     let (status, body) = call(&app, "GET", &path, Some(&bob.token), NO_BODY).await;
@@ -311,4 +320,29 @@ async fn hot_seat_matches_become_watchable_demos() {
     let update: MatchUpdate<Move> = parse(&body);
     assert_eq!(update.total, moves.len());
     assert_eq!(update.moves, moves);
+}
+
+#[tokio::test]
+async fn reported_matches_keep_their_card_set_and_game_version() {
+    let app = app();
+    let alice = register(&app, "alice").await;
+    let bob = register(&app, "bob").await;
+    let report = MatchReport::<Move> {
+        tokens: [alice.token.clone(), bob.token.clone()],
+        winner: 1,
+        decks: ["Lovagrend".into(), "Lidércek".into()],
+        turns: 1,
+        seed: 7,
+        full_decks: [fake_deck("Lovagrend"), fake_deck("Lidércek")],
+        moves: vec![],
+        data_version: 1,
+        card_set: "v10".into(),
+        game_version: "0.2.0".into(),
+    };
+    let (status, _) = call(&app, "POST", "/api/matches", None, Some(report)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, body) = call(&app, "GET", "/api/demos", Some(&alice.token), NO_BODY).await;
+    let demos: Vec<MatchInfo> = parse(&body);
+    assert_eq!(demos[0].card_set, "v10");
+    assert_eq!(demos[0].game_version, "0.2.0");
 }

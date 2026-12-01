@@ -1,6 +1,7 @@
 use rand::seq::SliceRandom;
 
 pub mod ability_text;
+pub mod card_set;
 pub mod game;
 pub mod hero_abilities;
 pub mod portraits;

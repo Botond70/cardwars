@@ -11,7 +11,8 @@ use gemknight::game::{
     HERO_DRAW_COST, HeroDefinition, HeroFlags, HeroId, HeroStatus, HeroTrait, ItemEffect,
     MAX_HAND_SIZE, MixedCard, MixedCardKind, Phase, PlayerId, Role, TauntDirection, ZONE_CAPACITY,
 };
-use gemknight::game::{Move, catalog_from_yaml, data_fingerprint, deck_limit_violations, decks_from_yaml};
+use gemknight::card_set::{CardSet, GAME_VERSION};
+use gemknight::game::{Move, catalog_from_yaml, deck_limit_violations, decks_from_yaml};
 use gemknight::hero_abilities::Trigger;
 use gemknight::portraits::portrait_uri;
 use gemknight_api::{MatchId, MatchInfo, MatchReport, MatchStatus, MatchUpdate, SeatMove};
@@ -695,10 +696,10 @@ fn App() -> Element {
     let mut demo_nav = use_context_provider(|| Signal::new(None::<DemoNav>));
     let mut deck_nav = use_context_provider(|| Signal::new(None::<String>));
     let presets = use_hook(|| {
-        decks_from_yaml(&read_data("decks.yaml")).expect("bundled decks.yaml should be valid")
+        decks_from_yaml(&read_data(CardSet::CURRENT.decks_file())).expect("bundled decks.yaml should be valid")
     });
     let heroes = use_hook(|| {
-        catalog_from_yaml(&read_data("cards.yaml"))
+        catalog_from_yaml(&read_data(CardSet::CURRENT.cards_file()))
             .map(|catalog| catalog.heroes)
             .unwrap_or_default()
     });
@@ -1027,6 +1028,8 @@ fn GameScreen(
             full_decks: setup.decks.clone(),
             moves: table.move_log.peek().clone(),
             data_version: local_data_version(),
+            card_set: CardSet::CURRENT.id().to_string(),
+            game_version: GAME_VERSION.to_string(),
         };
         let client = report_client.clone();
         report_status.set(Some("Saving result…".into()));
@@ -1493,24 +1496,41 @@ fn GameScreen(
     }
 }
 
-/// This computer's rules data fingerprint; online opponents must match it.
+/// This computer's rules data fingerprint for the current card set; online
+/// opponents must match it.
 fn local_data_version() -> u64 {
-    data_fingerprint(&[&read_data("cards.yaml"), &read_data("abilities.yaml")])
+    set_data_version(CardSet::CURRENT)
 }
 
-/// The bundled preset decks, exempt from the per-card copy limit — they're
-/// curated content, not a player's own build.
-fn bundled_presets() -> Vec<DeckList> {
-    decks_from_yaml(&read_data("decks.yaml")).unwrap_or_default()
+/// The fingerprint of this build's files for a card set.
+fn set_data_version(set: CardSet) -> u64 {
+    CardSet::fingerprint(&read_data(set.cards_file()), &read_data(set.abilities_file()))
 }
 
-/// Cards in `deck` over their copy limit under the current card data, or
-/// none if it matches one of the built-in presets.
-fn deck_legality_problems(deck: &DeckList) -> Vec<gemknight_api::LimitViolation> {
-    if bundled_presets().contains(deck) {
+/// The card set a match was dealt with (legacy for one from before sets).
+fn recorded_set(info: &MatchInfo) -> CardSet {
+    CardSet::from_id(&info.card_set)
+}
+
+/// Whether this build replays the match exactly as it was played.
+fn replays_exactly(info: &MatchInfo) -> bool {
+    let set = recorded_set(info);
+    set.replays_exactly(info.data_version, set_data_version(set))
+}
+
+/// A card set's bundled preset decks, exempt from the per-card copy limit —
+/// they're curated content, not a player's own build.
+fn bundled_presets(set: CardSet) -> Vec<DeckList> {
+    decks_from_yaml(&read_data(set.decks_file())).unwrap_or_default()
+}
+
+/// Cards in `deck` over their copy limit under a card set's data, or none
+/// if it matches one of that set's built-in presets.
+fn deck_legality_problems(set: CardSet, deck: &DeckList) -> Vec<gemknight_api::LimitViolation> {
+    if bundled_presets(set).contains(deck) {
         return Vec::new();
     }
-    match catalog_from_yaml(&read_data("cards.yaml")) {
+    match catalog_from_yaml(&read_data(set.cards_file())) {
         Ok(catalog) => deck_limit_violations(&catalog, deck),
         Err(_) => Vec::new(),
     }
@@ -1553,6 +1573,8 @@ fn read_data(file: &str) -> String {
     match file {
         "cards.yaml" => include_str!("../data/cards.yaml"),
         "decks.yaml" => include_str!("../data/decks.yaml"),
+        "cards_legacy.yaml" => include_str!("../data/cards_legacy.yaml"),
+        "decks_legacy.yaml" => include_str!("../data/decks_legacy.yaml"),
         "abilities.yaml" => include_str!("../data/abilities.yaml"),
         _ => panic!("no bundled data file {file}"),
     }
@@ -1573,9 +1595,10 @@ fn new_game(setup: &MatchSetup) -> Result<Game, String> {
         seed: setup.seed,
         ..GameConfig::default()
     };
-    let mut game = Game::from_decks(&read_data("cards.yaml"), setup.decks.clone(), config)
+    let set = CardSet::CURRENT;
+    let mut game = Game::from_decks(&read_data(set.cards_file()), setup.decks.clone(), config)
         .map_err(|error| format!("Those decks can't be played: {error}"))?;
-    game.load_hero_abilities_str(&read_data("abilities.yaml"))
+    game.load_hero_abilities_str(&read_data(set.abilities_file()))
         .map_err(|error| format!("Hero abilities failed to load: {error}"))?;
     Ok(game)
 }
@@ -1658,7 +1681,8 @@ fn DemoList(token: String, on_open: EventHandler<MatchId>, on_close: EventHandle
                                     Some(_) => "LOST",
                                     None => "?",
                                 };
-                                let stale = info.data_version != local_data_version();
+                                let stale = !replays_exactly(&info);
+                                let legacy = recorded_set(&info) != CardSet::CURRENT;
                                 let showing_info = info_open() == Some(id);
                                 rsx! {
                                     div { key: "{id}", class: "demo-list-entry",
@@ -1670,6 +1694,7 @@ fn DemoList(token: String, on_open: EventHandler<MatchId>, on_close: EventHandle
                                                 span { class: "demo-list-outcome",
                                                     "{outcome}"
                                                     if info.forfeit { " · FORFEIT" }
+                                                    if legacy { " · LEGACY" }
                                                     if stale { " ⚠" }
                                                 }
                                             }
@@ -1703,6 +1728,10 @@ fn DemoInfoPanel(info: MatchInfo) -> Element {
     rsx! {
         div { class: "demo-info-panel",
             p { class: "demo-info-date", "Played {format_timestamp(info.finished_at)}" }
+            p { class: "demo-info-date",
+                "{recorded_set(&info).label()}"
+                if !info.game_version.is_empty() { " · game v{info.game_version}" }
+            }
             div { class: "demo-info-decks",
                 for (name, deck) in info.players.iter().zip(info.decks.iter()) {
                     {
@@ -1776,8 +1805,13 @@ fn DemoPlayer(update: MatchUpdate<Move>, on_back: EventHandler<()>) -> Element {
     let inspected_hero = use_signal(|| None::<(PlayerId, HeroId)>);
     let inspected_card = use_signal(|| None::<(PlayerId, MixedCard)>);
 
-    let stale_data = info.data_version != local_data_version();
-    let legality = [deck_legality_problems(&decks.0), deck_legality_problems(&decks.1)];
+    // Rebuilt against the cards it was dealt with, not today's.
+    let card_set = recorded_set(&info);
+    let stale_data = !replays_exactly(&info);
+    let legality = [
+        deck_legality_problems(card_set, &decks.0),
+        deck_legality_problems(card_set, &decks.1),
+    ];
     let outcome = info.winner.map(|winner| match info.forfeit {
         true => format!("{} forfeited · {} wins", names[1 - winner], names[winner]),
         false => format!("{} wins", names[winner]),
@@ -1793,9 +1827,9 @@ fn DemoPlayer(update: MatchUpdate<Move>, on_back: EventHandler<()>) -> Element {
             seed: Some(seed),
             ..GameConfig::default()
         };
-        let mut game = Game::from_decks(&read_data("cards.yaml"), [decks.0.clone(), decks.1.clone()], config)
+        let mut game = Game::from_decks(&read_data(card_set.cards_file()), [decks.0.clone(), decks.1.clone()], config)
             .expect("a stored demo's decks should still build");
-        let _ = game.load_hero_abilities_str(&read_data("abilities.yaml"));
+        let _ = game.load_hero_abilities_str(&read_data(card_set.abilities_file()));
         for (index, entry) in moves_for_replay.iter().take(step()).enumerate() {
             if let Err(error) = game.apply_move(entry.seat, entry.mv) {
                 diverged_at.get_or_insert((index, format!("{error:?}")));
@@ -1834,6 +1868,9 @@ fn DemoPlayer(update: MatchUpdate<Move>, on_back: EventHandler<()>) -> Element {
         div { class: "demo-viewer",
             if let Some(outcome) = &outcome {
                 p { class: "demo-outcome", "{outcome}" }
+            }
+            if card_set != CardSet::CURRENT {
+                p { class: "demo-note", "{card_set.label()}: replayed with the cards this match was played with." }
             }
             if stale_data {
                 p { class: "demo-warning",
@@ -3834,6 +3871,12 @@ fn trait_text(t: &HeroTrait) -> String {
         }
         HeroTrait::WithAlliesAttack { names, amount } => {
             format!("{amount:+} ATK while any of {} is on your side.", names.join(", "))
+        }
+        HeroTrait::WithAlliesDefense { names, amount } => {
+            format!("{amount:+} DEF while any of {} is on your side.", names.join(", "))
+        }
+        HeroTrait::ClassDefenseAura { class, amount } => {
+            format!("Your {class} heroes get {amount:+} DEF.")
         }
         HeroTrait::PerEnemyFrontline {
             attack,

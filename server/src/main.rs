@@ -6,10 +6,14 @@
 //! - `GEMKNIGHT_CARDS` card catalog (default `data/cards.yaml`)
 //! - `GEMKNIGHT_ABILITIES` hero abilities (default `data/abilities.yaml`)
 //! - `GEMKNIGHT_DECKS` preset decks (default `data/decks.yaml`)
+//! - `GEMKNIGHT_CARDS_LEGACY` / `GEMKNIGHT_DECKS_LEGACY` the frozen legacy
+//!   card set that matches from before v10 replay against (default
+//!   `data/cards_legacy.yaml` / `data/decks_legacy.yaml`)
 //! - `GEMKNIGHT_REGISTRATION` `open` (default) or `closed` to refuse new accounts
 //!
 //! Online players' clients must use the same card and ability files.
 
+use gemknight::card_set::{CardSet, GAME_VERSION};
 use gemknight_server::{AppState, Rules, open_db, purge_expired_sessions, router};
 
 fn env_or(name: &str, default: &str) -> String {
@@ -23,6 +27,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cards_path = env_or("GEMKNIGHT_CARDS", "data/cards.yaml");
     let abilities_path = env_or("GEMKNIGHT_ABILITIES", "data/abilities.yaml");
     let decks_path = env_or("GEMKNIGHT_DECKS", "data/decks.yaml");
+    let legacy_cards_path = env_or("GEMKNIGHT_CARDS_LEGACY", "data/cards_legacy.yaml");
+    let legacy_decks_path = env_or("GEMKNIGHT_DECKS_LEGACY", "data/decks_legacy.yaml");
     let registration_open = match env_or("GEMKNIGHT_REGISTRATION", "open").as_str() {
         "open" => true,
         "closed" => false,
@@ -32,7 +38,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let read = |path: &str| {
         std::fs::read_to_string(path).map_err(|error| format!("could not read {path}: {error}"))
     };
-    let rules = Rules::from_yaml(&read(&cards_path)?, &read(&abilities_path)?, &read(&decks_path)?)?;
+    let abilities = read(&abilities_path)?;
+    let rules = Rules::from_yaml(&read(&cards_path)?, &abilities, &read(&decks_path)?)?.with_older_set(
+        CardSet::Legacy,
+        &read(&legacy_cards_path)?,
+        &abilities,
+        &read(&legacy_decks_path)?,
+    )?;
     let db = open_db(&db_path)?;
     let purged = purge_expired_sessions(&db)?;
     if purged > 0 {
@@ -41,8 +53,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     println!(
-        "Gemknight server listening on http://{addr} (database {db_path}, registration {})",
-        if registration_open { "open" } else { "closed" }
+        "Gemknight server {GAME_VERSION} listening on http://{addr} (database {db_path}, registration {}, cards {})",
+        if registration_open { "open" } else { "closed" },
+        rules.card_set()
     );
     let state = AppState::new(db, rules).with_registration(registration_open);
     axum::serve(listener, router(state)).await?;

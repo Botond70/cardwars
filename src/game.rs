@@ -110,6 +110,12 @@ pub enum HeroTrait {
     AloneDefense { amount: i8 },
     /// Extra attack while any of the named heroes is on its side.
     WithAlliesAttack { names: Vec<String>, amount: i8 },
+    /// Extra defense while any of the named heroes is on its side.
+    /// (Card set v10.)
+    WithAlliesDefense { names: Vec<String>, amount: i8 },
+    /// While it stands active, friendly heroes of the class (itself
+    /// included) gain defense. (Card set v10.)
+    ClassDefenseAura { class: String, amount: i8 },
     /// Permanently gains attack every time a named ally goes Down or is
     /// purged to the Purgatórium.
     GrowthOnAllyDown { names: Vec<String>, attack: i8 },
@@ -2233,6 +2239,14 @@ impl Game {
                 {
                     attack += *amount as i16;
                 }
+                HeroTrait::WithAlliesDefense { names, amount }
+                    if state
+                        .field
+                        .iter()
+                        .any(|ally| ally.id() != hero.id() && names.contains(&ally.definition.name)) =>
+                {
+                    defense += *amount as i16;
+                }
                 HeroTrait::PerEnemyFrontline {
                     attack: per_attack,
                     defense: per_defense,
@@ -2253,10 +2267,14 @@ impl Game {
             .filter(|ally| ally.status == HeroStatus::Active)
         {
             for t in &ally.definition.traits {
-                if let HeroTrait::RaceAttackAura { race, amount } = t
-                    && hero.definition.race == *race
-                {
-                    attack += *amount as i16;
+                match t {
+                    HeroTrait::RaceAttackAura { race, amount } if hero.definition.race == *race => {
+                        attack += *amount as i16;
+                    }
+                    HeroTrait::ClassDefenseAura { class, amount } if hero.definition.class == *class => {
+                        defense += *amount as i16;
+                    }
+                    _ => {}
                 }
             }
         }
