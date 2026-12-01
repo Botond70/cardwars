@@ -575,6 +575,8 @@ button { font: inherit; }
 .deck-editor-commander { color: var(--muted); font-weight: 500; }
 .deck-editor-warning { color: #e0907f; }
 .deck-tile-selected { border-color: var(--brass); background: rgba(211,182,117,.14); }
+.deck-tile-off-archetype { opacity: .5; filter: grayscale(.7); border-style: dashed; border-color: var(--muted); background: rgba(160,155,145,.08); }
+.deck-tile-off-archetype:hover { opacity: .8; }
 .deck-tile-stats { color: var(--muted); font: 9px var(--mono); }
 .deck-tile-archetype { display: block; color: var(--brass); font: 500 8px var(--mono); letter-spacing: .5px; text-transform: uppercase; }
 .deck-archetype-filter { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }

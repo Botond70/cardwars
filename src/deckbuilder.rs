@@ -374,6 +374,9 @@ fn DeckEditor(
             .as_ref()
             .is_none_or(|wanted| hero.archetype.is_empty() || hero.archetype == *wanted)
     };
+    // Heroes already in the deck stay listed under another archetype's
+    // filter, faded, so they can still be seen and removed.
+    let hero_listed = |hero: &HeroDefinition, selected: bool| selected || shows_archetype(hero);
     let commander_name = draft
         .commander
         .and_then(|id| catalog.heroes.iter().find(|hero| hero.id == id))
@@ -519,17 +522,19 @@ fn DeckEditor(
                 }
             }
             div { class: "pile-grid",
-                for hero in catalog.heroes.iter().filter(|hero| shows_archetype(hero)) {
+                for hero in catalog.heroes.iter().filter(|hero| hero_listed(hero, draft.hero_ids.contains(&hero.id))) {
                     {
                         let hero = hero.clone();
                         let id = hero.id;
                         let selected = draft.hero_ids.contains(&hero.id);
+                        let off_archetype = !shows_archetype(&hero);
                         let is_commander = draft.commander == Some(hero.id);
                         rsx! {
                             HeroTile {
                                 key: "{hero.id}",
                                 hero,
                                 selected,
+                                off_archetype,
                                 is_commander,
                                 disabled: !selected && draft.hero_ids.len() >= HERO_DECK_MAX,
                                 show_star: true,
@@ -543,16 +548,18 @@ fn DeckEditor(
 
             h2 { class: "deck-editor-heading", "SPECIAL HEROES — {draft.special_hero_ids.len()}/{SPECIAL_DECK_MAX}" }
             div { class: "pile-grid",
-                for hero in catalog.special_heroes.iter().filter(|hero| shows_archetype(hero)) {
+                for hero in catalog.special_heroes.iter().filter(|hero| hero_listed(hero, draft.special_hero_ids.contains(&hero.id))) {
                     {
                         let hero = hero.clone();
                         let id = hero.id;
                         let selected = draft.special_hero_ids.contains(&hero.id);
+                        let off_archetype = !shows_archetype(&hero);
                         rsx! {
                             HeroTile {
                                 key: "{hero.id}",
                                 hero,
                                 selected,
+                                off_archetype,
                                 is_commander: false,
                                 disabled: !selected && draft.special_hero_ids.len() >= SPECIAL_DECK_MAX,
                                 show_star: false,
@@ -664,6 +671,8 @@ fn DeckEditor(
 fn HeroTile(
     hero: HeroDefinition,
     selected: bool,
+    /// In the deck but outside the archetype filter: shown faded.
+    off_archetype: bool,
     is_commander: bool,
     disabled: bool,
     /// Only the main hero grid can name a commander.
@@ -673,7 +682,11 @@ fn HeroTile(
 ) -> Element {
     let id = hero.id;
     let banned = hero.limit >= STANDARD_HERO_LIMIT;
-    let class = if selected { "pile-tile deck-tile-selected" } else { "pile-tile" };
+    let class = match (selected, off_archetype) {
+        (true, true) => "pile-tile deck-tile-selected deck-tile-off-archetype",
+        (true, false) => "pile-tile deck-tile-selected",
+        _ => "pile-tile",
+    };
     rsx! {
         article {
             class,
