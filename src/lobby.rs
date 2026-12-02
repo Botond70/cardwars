@@ -182,6 +182,30 @@ pub enum LobbyMode {
     Online,
 }
 
+/// Names a hero for a commander-picker dropdown, falling back to its id if
+/// it isn't in the catalog list (shouldn't happen for a hero that is already
+/// in the deck).
+fn hero_name(heroes: &[HeroDefinition], id: HeroId) -> String {
+    heroes
+        .iter()
+        .find(|hero| hero.id == id)
+        .map(|hero| hero.name.clone())
+        .unwrap_or_else(|| format!("#{id}"))
+}
+
+/// Overrides a deck's default commander with the player's own pick, if it
+/// names one of the deck's heroes. Shared by the hot-seat and online
+/// lobbies, so a commander is always chosen the same way: at match start,
+/// never a requirement of the deckbuilder.
+fn with_commander(mut deck: DeckList, pick: Option<HeroId>) -> DeckList {
+    if let Some(id) = pick
+        && deck.hero_ids.contains(&id)
+    {
+        deck.commander = id;
+    }
+    deck
+}
+
 /// Builds the match from both seats, or says what is missing.
 fn match_setup(seats: &[Seat; 2], presets: &[DeckList]) -> Result<MatchSetup, String> {
     let mut names = Vec::new();
@@ -237,22 +261,11 @@ pub fn Lobby(
     // Hot-seat only: each seat's deck names a default commander, but the
     // match itself is where the player actually settles on one.
     let mut commander_picks = use_signal(|| [None::<HeroId>; 2]);
-    let hero_name = |id: HeroId| {
-        heroes
-            .iter()
-            .find(|hero| hero.id == id)
-            .map(|hero| hero.name.clone())
-            .unwrap_or_else(|| format!("#{id}"))
-    };
     let with_commander_picks = {
         let commander_picks = commander_picks();
         move |mut setup: MatchSetup| {
             for (index, deck) in setup.decks.iter_mut().enumerate() {
-                if let Some(pick) = commander_picks[index]
-                    && deck.hero_ids.contains(&pick)
-                {
-                    deck.commander = pick;
-                }
+                *deck = with_commander(deck.clone(), commander_picks[index]);
             }
             setup
         }
@@ -287,7 +300,14 @@ pub fn Lobby(
                 p { class: "lobby-notice", "{notice}" }
             }
             if online {
-                OnlineLobby { seats: online_seats, presets: presets.clone(), data_version, check, on_start }
+                OnlineLobby {
+                    seats: online_seats,
+                    presets: presets.clone(),
+                    heroes: heroes.clone(),
+                    data_version,
+                    check,
+                    on_start,
+                }
             } else {
             div { class: "lobby-seats",
                 for index in 0..2usize {
@@ -327,7 +347,7 @@ pub fn Lobby(
                                                         key: "{hero_id}",
                                                         value: "{hero_id}",
                                                         selected: hero_id == picked,
-                                                        "{hero_name(hero_id)}"
+                                                        "{hero_name(&heroes, hero_id)}"
                                                     }
                                                 }
                                             }
@@ -624,6 +644,8 @@ const LOBBY_POLL: std::time::Duration = std::time::Duration::from_millis(1500);
 fn OnlineLobby(
     seats: Signal<[Seat; 2]>,
     presets: Vec<DeckList>,
+    /// For naming commander candidates in the picker below.
+    heroes: Vec<HeroDefinition>,
     data_version: u64,
     check: Callback<MatchSetup, Option<String>>,
     on_start: EventHandler<MatchSetup>,
@@ -636,6 +658,9 @@ fn OnlineLobby(
     let seat = seats.read()[0].clone();
     let token = seat.token();
     let deck = seat.deck_list(&presets);
+    // The deck names a default commander, but as in the hot-seat lobby, the
+    // player settles on one here, right before opening or joining a match.
+    let mut commander_pick = use_signal(|| None::<HeroId>);
 
     // Starts the game for a match that is under way, after checking both
     // computers agree on the rules.
@@ -715,6 +740,7 @@ fn OnlineLobby(
             let (Some(token), Some(deck)) = (token.clone(), deck.clone()) else {
                 return;
             };
+            let deck = with_commander(deck, commander_pick());
             let client = client.clone();
             busy.set(true);
             error.set(None);
@@ -740,6 +766,37 @@ fn OnlineLobby(
             if let Some(token) = token.clone() {
                 article { class: "seat-panel match-panel",
                     p { class: "seat-label", "MATCHES" }
+                    {
+                        let ready_deck = deck.clone().filter(|deck| !deck.hero_ids.is_empty());
+                        match ready_deck {
+                            Some(deck) => {
+                                let picked = commander_pick()
+                                    .filter(|id| deck.hero_ids.contains(id))
+                                    .unwrap_or(deck.commander);
+                                rsx! {
+                                    label { class: "seat-field lobby-commander-field",
+                                        span { "YOUR COMMANDER" }
+                                        select {
+                                            onchange: move |event| {
+                                                if let Ok(id) = event.value().parse::<HeroId>() {
+                                                    commander_pick.set(Some(id));
+                                                }
+                                            },
+                                            for hero_id in deck.hero_ids.clone() {
+                                                option {
+                                                    key: "{hero_id}",
+                                                    value: "{hero_id}",
+                                                    selected: hero_id == picked,
+                                                    "{hero_name(&heroes, hero_id)}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            None => rsx! {},
+                        }
+                    }
                     if let Some(room) = waiting {
                         div { class: "match-waiting",
                             p { class: "seat-name", "Waiting for an opponent…" }
@@ -808,6 +865,7 @@ fn OnlineLobby(
                                     let deck = deck.clone();
                                     move |_| {
                                         let Some(deck) = deck.clone() else { return };
+                                        let deck = with_commander(deck, commander_pick());
                                         let client = client.clone();
                                         let token = token.clone();
                                         let id = room.id;

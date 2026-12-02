@@ -72,16 +72,24 @@ impl Draft {
         card_ids
     }
 
-    /// `None` only when no commander has been picked yet; every other shape
-    /// problem is left for [`validate_deck_shape`] to describe.
-    fn to_deck_list(&self) -> Option<DeckList> {
-        Some(DeckList {
+    /// The commander is chosen at the start of a match, so the deck only
+    /// stores a default: the starred hero if there is one, otherwise the
+    /// first hero in the deck. Shape problems (including an empty hero deck)
+    /// are left for [`validate_deck_shape`] to describe.
+    fn to_deck_list(&self) -> DeckList {
+        DeckList {
             name: self.name.trim().to_string(),
-            commander: self.commander?,
+            commander: self.default_commander().unwrap_or_default(),
             hero_ids: self.hero_ids.clone(),
             special_hero_ids: self.special_hero_ids.clone(),
             card_ids: self.card_ids(),
-        })
+        }
+    }
+
+    fn default_commander(&self) -> Option<HeroId> {
+        self.commander
+            .filter(|id| self.hero_ids.contains(id))
+            .or_else(|| self.hero_ids.first().copied())
     }
 }
 
@@ -143,8 +151,7 @@ pub fn DeckbuilderScreen(token: String, on_close: EventHandler<()>) -> Element {
         let client = client.clone();
         let token = token.clone();
         move |_: ()| {
-            let Some(deck) = draft.peek().as_ref().and_then(Draft::to_deck_list) else {
-                error.set(Some("Pick a commander first.".into()));
+            let Some(deck) = draft.peek().as_ref().map(Draft::to_deck_list) else {
                 return;
             };
             if let Err(problem) = validate_deck_shape(&deck) {
@@ -378,7 +385,7 @@ fn DeckEditor(
     // filter, faded, so they can still be seen and removed.
     let hero_listed = |hero: &HeroDefinition, selected: bool| selected || shows_archetype(hero);
     let commander_name = draft
-        .commander
+        .default_commander()
         .and_then(|id| catalog.heroes.iter().find(|hero| hero.id == id))
         .map(|hero| hero.name.clone());
     let probe = DeckList {
@@ -426,7 +433,7 @@ fn DeckEditor(
                 rsx! {
                     HeroPreview {
                         hero,
-                        is_commander: draft.commander == Some(id),
+                        is_commander: draft.default_commander() == Some(id),
                         on_close: move |_| overlay.set(None),
                     }
                 }
@@ -516,9 +523,7 @@ fn DeckEditor(
             h2 { class: "deck-editor-heading",
                 "HEROES — {draft.hero_ids.len()}/{HERO_DECK_MAX}"
                 if let Some(name) = &commander_name {
-                    span { class: "deck-editor-commander", " · commander: {name}" }
-                } else {
-                    span { class: "deck-editor-commander deck-editor-warning", " · pick a commander" }
+                    span { class: "deck-editor-commander", " · default commander: {name} (can be changed at match start)" }
                 }
             }
             div { class: "pile-grid",
@@ -528,7 +533,7 @@ fn DeckEditor(
                         let id = hero.id;
                         let selected = draft.hero_ids.contains(&hero.id);
                         let off_archetype = !shows_archetype(&hero);
-                        let is_commander = draft.commander == Some(hero.id);
+                        let is_commander = draft.default_commander() == Some(hero.id);
                         rsx! {
                             HeroTile {
                                 key: "{hero.id}",
@@ -812,7 +817,7 @@ fn SelectionMenu(
                         if let Some(hero) = catalog.heroes.iter().find(|hero| hero.id == id).cloned() {
                             {
                                 let selected = draft.hero_ids.contains(&id);
-                                let is_commander = draft.commander == Some(id);
+                                let is_commander = draft.default_commander() == Some(id);
                                 rsx! {
                                     h3 { "{hero.name}" }
                                     div { class: "selection-menu-actions",
