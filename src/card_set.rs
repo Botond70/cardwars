@@ -24,22 +24,25 @@ pub enum CardSet {
     /// The cards from before v10 (from the v2 sheet, with later fixes).
     /// Frozen; every match recorded before v10 went live uses these.
     Legacy,
-    /// GemKnight_kartyak_no_archetype_v10.xlsx.
+    /// GemKnight_kartyak_no_archetype_v10.xlsx. Frozen.
     V10,
+    /// GemKnight_kartyak_no_archetype_v14.xlsx.
+    V14,
 }
 
 impl CardSet {
     /// What new matches are dealt with.
-    pub const CURRENT: Self = Self::V10;
+    pub const CURRENT: Self = Self::V14;
 
     /// Oldest first.
-    pub const ALL: [Self; 2] = [Self::Legacy, Self::V10];
+    pub const ALL: [Self; 3] = [Self::Legacy, Self::V10, Self::V14];
 
     /// The stable id stored with each match (`games.card_set`).
     pub const fn id(self) -> &'static str {
         match self {
             Self::Legacy => "legacy",
             Self::V10 => "v10",
+            Self::V14 => "v14",
         }
     }
 
@@ -57,6 +60,7 @@ impl CardSet {
         match self {
             Self::Legacy => "Legacy cards",
             Self::V10 => "Cards v10",
+            Self::V14 => "Cards v14",
         }
     }
 
@@ -64,7 +68,8 @@ impl CardSet {
     pub const fn cards_file(self) -> &'static str {
         match self {
             Self::Legacy => "cards_legacy.yaml",
-            Self::V10 => "cards.yaml",
+            Self::V10 => "cards_v10.yaml",
+            Self::V14 => "cards.yaml",
         }
     }
 
@@ -72,11 +77,12 @@ impl CardSet {
     pub const fn decks_file(self) -> &'static str {
         match self {
             Self::Legacy => "decks_legacy.yaml",
-            Self::V10 => "decks.yaml",
+            Self::V10 => "decks_v10.yaml",
+            Self::V14 => "decks.yaml",
         }
     }
 
-    /// The hero abilities, as a file name under `data/`. Both sets share
+    /// The hero abilities, as a file name under `data/`. All sets share
     /// one file so far; give a set its own copy if they ever differ.
     pub const fn abilities_file(self) -> &'static str {
         "abilities.yaml"
@@ -97,7 +103,7 @@ impl CardSet {
             // cards.yaml + abilities.yaml as of commit d7d4add, the last
             // build before v10.
             Self::Legacy => &[7_171_639_164_274_991_370],
-            Self::V10 => &[],
+            Self::V10 | Self::V14 => &[],
         }
     }
 

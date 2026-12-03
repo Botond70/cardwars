@@ -1573,6 +1573,8 @@ fn read_data(file: &str) -> String {
     match file {
         "cards.yaml" => include_str!("../data/cards.yaml"),
         "decks.yaml" => include_str!("../data/decks.yaml"),
+        "cards_v10.yaml" => include_str!("../data/cards_v10.yaml"),
+        "decks_v10.yaml" => include_str!("../data/decks_v10.yaml"),
         "cards_legacy.yaml" => include_str!("../data/cards_legacy.yaml"),
         "decks_legacy.yaml" => include_str!("../data/decks_legacy.yaml"),
         "abilities.yaml" => include_str!("../data/abilities.yaml"),
@@ -1682,7 +1684,7 @@ fn DemoList(token: String, on_open: EventHandler<MatchId>, on_close: EventHandle
                                     None => "?",
                                 };
                                 let stale = !replays_exactly(&info);
-                                let legacy = recorded_set(&info) != CardSet::CURRENT;
+                                let set = recorded_set(&info);
                                 let showing_info = info_open() == Some(id);
                                 rsx! {
                                     div { key: "{id}", class: "demo-list-entry",
@@ -1694,7 +1696,7 @@ fn DemoList(token: String, on_open: EventHandler<MatchId>, on_close: EventHandle
                                                 span { class: "demo-list-outcome",
                                                     "{outcome}"
                                                     if info.forfeit { " · FORFEIT" }
-                                                    if legacy { " · LEGACY" }
+                                                    if set != CardSet::CURRENT { " · {set.id().to_uppercase()}" }
                                                     if stale { " ⚠" }
                                                 }
                                             }
@@ -3888,9 +3890,10 @@ fn trait_text(t: &HeroTrait) -> String {
         HeroTrait::SummonWith { heroes } => {
             format!("Brings {} special hero(es) with it.", heroes.len())
         }
-        HeroTrait::GrowthOnAllyDown { names, attack } => {
+        HeroTrait::GrowthOnAllyDown { names, attack, max } => {
+            let cap = max.map(|max| format!(" At most {max:+} ATK.")).unwrap_or_default();
             format!(
-                "{attack:+} ATK, permanently, whenever {} goes Down or to the Purgatórium.",
+                "{attack:+} ATK, permanently, whenever {} goes Down or to the Purgatórium.{cap}",
                 names.join(", ")
             )
         }

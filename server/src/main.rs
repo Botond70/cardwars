@@ -6,6 +6,8 @@
 //! - `GEMKNIGHT_CARDS` card catalog (default `data/cards.yaml`)
 //! - `GEMKNIGHT_ABILITIES` hero abilities (default `data/abilities.yaml`)
 //! - `GEMKNIGHT_DECKS` preset decks (default `data/decks.yaml`)
+//! - `GEMKNIGHT_CARDS_V10` / `GEMKNIGHT_DECKS_V10` the frozen v10 card set
+//!   (default `data/cards_v10.yaml` / `data/decks_v10.yaml`)
 //! - `GEMKNIGHT_CARDS_LEGACY` / `GEMKNIGHT_DECKS_LEGACY` the frozen legacy
 //!   card set that matches from before v10 replay against (default
 //!   `data/cards_legacy.yaml` / `data/decks_legacy.yaml`)
@@ -27,6 +29,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cards_path = env_or("GEMKNIGHT_CARDS", "data/cards.yaml");
     let abilities_path = env_or("GEMKNIGHT_ABILITIES", "data/abilities.yaml");
     let decks_path = env_or("GEMKNIGHT_DECKS", "data/decks.yaml");
+    let v10_cards_path = env_or("GEMKNIGHT_CARDS_V10", "data/cards_v10.yaml");
+    let v10_decks_path = env_or("GEMKNIGHT_DECKS_V10", "data/decks_v10.yaml");
     let legacy_cards_path = env_or("GEMKNIGHT_CARDS_LEGACY", "data/cards_legacy.yaml");
     let legacy_decks_path = env_or("GEMKNIGHT_DECKS_LEGACY", "data/decks_legacy.yaml");
     let registration_open = match env_or("GEMKNIGHT_REGISTRATION", "open").as_str() {
@@ -39,12 +43,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::read_to_string(path).map_err(|error| format!("could not read {path}: {error}"))
     };
     let abilities = read(&abilities_path)?;
-    let rules = Rules::from_yaml(&read(&cards_path)?, &abilities, &read(&decks_path)?)?.with_older_set(
-        CardSet::Legacy,
-        &read(&legacy_cards_path)?,
-        &abilities,
-        &read(&legacy_decks_path)?,
-    )?;
+    let rules = Rules::from_yaml(&read(&cards_path)?, &abilities, &read(&decks_path)?)?
+        .with_older_set(
+            CardSet::V10,
+            &read(&v10_cards_path)?,
+            &abilities,
+            &read(&v10_decks_path)?,
+        )?
+        .with_older_set(
+            CardSet::Legacy,
+            &read(&legacy_cards_path)?,
+            &abilities,
+            &read(&legacy_decks_path)?,
+        )?;
     let db = open_db(&db_path)?;
     let purged = purge_expired_sessions(&db)?;
     if purged > 0 {

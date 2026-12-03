@@ -4,6 +4,20 @@ The game and its card data are versioned separately: the **game version**
 is the crate version (`Cargo.toml`), and the **card set** is the card data a
 match is dealt with (`src/card_set.rs`). Every match records both.
 
+## Game 0.3.0 · card set v14
+
+- New card set **v14**, from `GemKnight_kartyak_no_archetype_v14.xlsx`. It
+  is used for all new matches. Card stats, ids and preset decks are the
+  same as in v10.
+- Rose Rubillion's growth from downed allies now stops at +6 ATK.
+- Hero passive texts are reworded as on the sheet. Obvious typos are
+  corrected. William Amethorn's brightness bonus now states a maximum
+  (+12 ATK, +3 Genom), and Moris Jadelion's a maximum of +20/+20.
+  Arbmortus Cedrath's text no longer says its bonus can't stack. William's
+  and Cedrath's passives are still applied by hand.
+- v10 is frozen (`data/cards_v10.yaml`, `data/decks_v10.yaml`). Matches
+  recorded with it replay as before. The demo list marks them V10.
+
 ## Game 0.2.0 · card set v10
 
 - New card set **v10**, from `GemKnight_kartyak_no_archetype_v10.xlsx`. It

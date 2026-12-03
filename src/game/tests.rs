@@ -1322,6 +1322,7 @@ fn growth_on_ally_down_triggers_when_a_named_ally_goes_down_or_is_purged() {
     rose.traits = vec![HeroTrait::GrowthOnAllyDown {
         names: vec!["Tristan".into()],
         attack: 6,
+        max: None,
     }];
     place(&mut game, 1, rose, Role::Attacker, 0);
     let mut tristan = take_hero(&mut game, 1, 102);
@@ -1336,6 +1337,32 @@ fn growth_on_ally_down_triggers_when_a_named_ally_goes_down_or_is_purged() {
     game.attack(0, 2, 102).unwrap();
     assert!(game.in_purgatory(1, 102));
     assert_eq!(game.hero_attack(1, 101), Some(15), "another +6 when the ally is purged");
+}
+
+#[test]
+fn growth_on_ally_down_stops_at_its_cap() {
+    let mut game = start_game();
+    place_from_hand(&mut game, 0, 1, Role::Attacker, 0);
+    place_from_hand(&mut game, 0, 2, Role::Attacker, 1);
+    let mut rose = take_hero(&mut game, 1, 101);
+    rose.traits = vec![HeroTrait::GrowthOnAllyDown {
+        names: vec!["Tristan".into()],
+        attack: 6,
+        max: Some(6),
+    }];
+    place(&mut game, 1, rose, Role::Attacker, 0);
+    let mut tristan = take_hero(&mut game, 1, 102);
+    tristan.name = "Tristan".into();
+    place(&mut game, 1, tristan, Role::Attacker, 1);
+    to_combat(&mut game);
+
+    game.attack(0, 1, 102).unwrap();
+    assert_eq!(game.hero_status(1, 102), Some(HeroStatus::Down));
+    assert_eq!(game.hero_attack(1, 101), Some(9), "+6 when the ally first goes Down");
+
+    game.attack(0, 2, 102).unwrap();
+    assert!(game.in_purgatory(1, 102));
+    assert_eq!(game.hero_attack(1, 101), Some(9), "capped at +6");
 }
 
 #[test]

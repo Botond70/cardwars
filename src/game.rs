@@ -118,7 +118,14 @@ pub enum HeroTrait {
     ClassDefenseAura { class: String, amount: i8 },
     /// Permanently gains attack every time a named ally goes Down or is
     /// purged to the Purgatórium.
-    GrowthOnAllyDown { names: Vec<String>, attack: i8 },
+    GrowthOnAllyDown {
+        names: Vec<String>,
+        attack: i8,
+        /// The most attack this can ever add; no cap if absent (sets before
+        /// v14).
+        #[serde(default)]
+        max: Option<i8>,
+    },
     /// Once each of its owner's turns, may fetch a chosen equipment card
     /// from the mixed deck straight into the hand, at no cost.
     SearchEquipmentPerTurn,
@@ -824,6 +831,8 @@ struct HeroInstance {
     /// Stat changes from abilities, with the last turn they apply in
     /// (`None` = permanent).
     modifiers: Vec<(Stat, i32, Option<u32>)>,
+    /// Attack gained so far from `GrowthOnAllyDown`, for its cap.
+    ally_down_gain: i32,
     /// Abilities used since this hero's owner last prepared.
     used_abilities: Vec<String>,
 }
@@ -851,6 +860,7 @@ impl HeroInstance {
             halved_by_shortage: false,
             equipment: None,
             modifiers: Vec::new(),
+            ally_down_gain: 0,
             used_abilities: Vec::new(),
         }
     }
@@ -2197,21 +2207,21 @@ impl Game {
             .iter_mut()
             .filter(|hero| hero.id() != downed_id)
         {
-            let growth: i8 = hero
-                .definition
-                .traits
-                .iter()
-                .filter_map(|t| match t {
-                    HeroTrait::GrowthOnAllyDown { names, attack }
-                        if names.iter().any(|name| name == downed_name) =>
-                    {
-                        Some(*attack)
+            let mut growth = 0i32;
+            for t in &hero.definition.traits {
+                if let HeroTrait::GrowthOnAllyDown { names, attack, max } = t
+                    && names.iter().any(|name| name == downed_name)
+                {
+                    let mut gain = *attack as i32;
+                    if let Some(max) = max {
+                        gain = gain.min(*max as i32 - hero.ally_down_gain - growth).max(0);
                     }
-                    _ => None,
-                })
-                .sum();
+                    growth += gain;
+                }
+            }
             if growth != 0 {
-                hero.modifiers.push((Stat::Attack, growth as i32, None));
+                hero.ally_down_gain += growth;
+                hero.modifiers.push((Stat::Attack, growth, None));
             }
         }
     }

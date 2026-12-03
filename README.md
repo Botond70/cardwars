@@ -81,12 +81,12 @@ Load the shipped files with `Game::from_yaml_files("data/cards.yaml", "data/deck
 
 Two things are versioned (see `CHANGELOG.md` and `src/card_set.rs`):
 
-- **Game version**: the crate version in `Cargo.toml` (`card_set::GAME_VERSION`), currently 0.2.0.
-- **Card set**: which card data a match is dealt with. The current set is **v10** (`data/cards.yaml`, `data/decks.yaml`). The previous cards are frozen as the **legacy** set (`data/cards_legacy.yaml`, `data/decks_legacy.yaml`). Cards that v10 changed keep their ids there but carry a `_legacy` suffix on their name. Both sets share `data/abilities.yaml`.
+- **Game version**: the crate version in `Cargo.toml` (`card_set::GAME_VERSION`), currently 0.3.0.
+- **Card set**: which card data a match is dealt with. The current set is **v14** (`data/cards.yaml`, `data/decks.yaml`). Older sets are frozen: **v10** (`data/cards_v10.yaml`, `data/decks_v10.yaml`) and **legacy** (`data/cards_legacy.yaml`, `data/decks_legacy.yaml`). Cards that v10 changed keep their ids in the legacy set but carry a `_legacy` suffix on their name there. All sets share `data/abilities.yaml`.
 
 Every match records its card set and game version (`games.card_set`, `games.game_version`). Replays and resumed online matches always rebuild against the recorded set. Any match recorded before card sets existed, or with an unknown set, counts as legacy. Never edit a frozen set: that changes how old replays play.
 
-To release a new card set: copy the current files to `<file>_<old set id>.yaml`, add a `CardSet` variant with its files, point `CardSet::CURRENT` at the new set, bump the game version, and note it in `CHANGELOG.md`. The server takes the legacy files from `GEMKNIGHT_CARDS_LEGACY` / `GEMKNIGHT_DECKS_LEGACY` (default `data/cards_legacy.yaml` / `data/decks_legacy.yaml`).
+To release a new card set: copy the current files to `<file>_<old set id>.yaml`, add a `CardSet` variant with its files, point `CardSet::CURRENT` at the new set, add the files to the web build's `read_data` in `src/main.rs` and to the server's older sets in `server/src/main.rs`, bump the game version, and note it in `CHANGELOG.md`. The server takes the frozen files from `GEMKNIGHT_CARDS_V10` / `GEMKNIGHT_DECKS_V10` and `GEMKNIGHT_CARDS_LEGACY` / `GEMKNIGHT_DECKS_LEGACY` (default: the files named above).
 
 Card effects use tagged mappings. Hero definitions are catalog entries, and deck files select them by ID:
 

@@ -1,7 +1,7 @@
-# Card set v10 (card_set: v10) — the CURRENT cards, from
-# GemKnight_kartyak_no_archetype_v10.xlsx. They replace the legacy set
-# (cards_legacy.yaml), which stays frozen for old replays. A card keeps its
-# id across sets when it is the same card, even if its numbers changed.
+# Card set v14 (card_set: v14) — the CURRENT cards, from
+# GemKnight_kartyak_no_archetype_v14.xlsx. Older sets (cards_v10.yaml,
+# cards_legacy.yaml) stay frozen for old replays. A card keeps its id across
+# sets when it is the same card, even if its numbers changed.
 #
 # Names and texts are copied from the sheet. `text` is what the card says;
 # `effect` / `traits` are the parts the engine enforces. Effects of type
@@ -392,7 +392,7 @@ heroes:
     upkeep_cost: 5
     supply_production: 5
     limit: 0
-    passive: "Ha 1-nél több Hős van az ellenfél Frontvonalán minden hős után +4-gyel nő a támadópontja és a védekezőpontja."
+    passive: "Ha az ellenfél frontvonalán egynél több hős van, minden ott lévő hős után +4 ATK és +4 DEF. Maximum +20 ATK és +20 DEF; az aktuális létszám alapján."
     traits:
       - { type: per_enemy_frontline, attack: 4, defense: 4, min: 2 }
   - id: 2
@@ -408,7 +408,7 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "Ha Tristan Saphiremore/Rose Rubillion/William Amethorn/Luna Smaragon/Lana Smaragon/Chery Opalot Hősök közül legalább egy a pályán van a te oldaladon, akkor +4 Támadó pontot kap."
+    passive: "Ha a saját oldaladon legalább egy szerepel a következő hősök közül: \"Tristan Saphiremore\", \"Rose Rubillion\", \"William Amethorn\", \"Luna Smaragon\", \"Lana Smaragon\", \"Chery Opalot\", +4 ATK-ot kap. A feltétel megszűnésekor a buff megszűnik."
     traits:
       - type: with_allies_attack
         names: [Tristan Saphiremore, Rose Rubillion, William Amethorn, Luna Smaragon, Lana Smaragon, Chery Opalot]
@@ -426,11 +426,12 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "Ha Down pozícióba vagy a temetőbe kerül Tristan Saphiremore/William Amethorn/Luna Smaragon/Lana Smaragon/Chery Opalot/Kano Obshole Hős egyike akkor +6 támadópontot kap."
+    passive: "Ha \"Tristan Saphiremore\", \"William Amethorn\", \"Luna Smaragon\", \"Lana Smaragon\", \"Chery Opalot\" vagy \"Kano Obshole\" Down állapotba vagy a temetőbe kerül, +6 ATK-ot kap. Maximum +6 ATK."
     traits:
       - type: growth_on_ally_down
         names: [Tristan Saphiremore, William Amethorn, Luna Smaragon, Lana Smaragon, Chery Opalot, Kano Obshole]
         attack: 6
+        max: 6
   - id: 4
     name: Tristan Saphiremore
     race: Ember
@@ -461,7 +462,7 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "A csatatér minden fényesség szintje után +4 támadó és +1 Genomot kap."
+    passive: "A csatatér minden fényességi szintje után +4 ATK és +1 Genom. Maximum +12 ATK és +3 Genom; csak az aktuális fényességi szint alapján."
   - id: 6
     name: Baron Ciambron
     race: Ember
@@ -475,7 +476,7 @@ heroes:
     upkeep_cost: 4
     supply_production: 3
     limit: 0
-    passive: "Ha Baron Ciambron a pályán van, minden Lovag védelme +6-tal nő."
+    passive: "Amíg \"Baron Ciambron\" a pályán van, minden Lovag +6 DEF-et kap."
     traits:
       - { type: class_defense_aura, class: Lovag, amount: 6 }
   - id: 7
@@ -491,7 +492,7 @@ heroes:
     upkeep_cost: 3
     supply_production: 1 # "1+ ellátmány/kör"
     limit: 0
-    passive: "Ha egyedül van a Frontvonalon kap +5 védelmipontot."
+    passive: "Amíg egyedül van a frontvonalon, +5 DEF-et kap."
     traits:
       - { type: alone_defense, amount: 5 }
   - id: 8
@@ -540,7 +541,7 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "Ha Rosemarry Rodonit a pályán van, a védelme +10-zel nő."
+    passive: "Amíg \"Rosemarry Rodonit\" a pályán van, +10 DEF-et kap."
     traits:
       - { type: with_allies_defense, names: [Rosemarry Rodonit], amount: 10 }
   - id: 12
@@ -555,7 +556,7 @@ heroes:
     upkeep_cost: 2
     supply_production: 0
     limit: 0
-    passive: "Ha Burt Rodonit a pályán van, a támadópontja +10-zel nő."
+    passive: "Amíg \"Burt Rodonit\" a pályán van, +10 ATK-ot kap."
     traits:
       - { type: with_allies_attack, names: [Burt Rodonit], amount: 10 }
   # A merchant, so both decks may hire him.
@@ -586,7 +587,7 @@ heroes:
     upkeep_cost: 3
     supply_production: 0
     limit: 0
-    passive: "A támadását nem lehet elkerüli. Parancsnokként: minden legyőzött hős után +5 ellátmány."
+    passive: "A támadását nem lehet elkerülni. Parancsnokként: minden legyőzött hős után +5 ellátmány."
     traits:
       - { type: unavoidable }
       - { type: kill_bounty, supply: 5 }
@@ -602,7 +603,7 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "Ha elpusztít egy hőst a támadó/védekezőpontja +2-vel nő."
+    passive: "Minden általa elpusztított hős után +2 ATK és +2 DEF."
     traits:
       - { type: growth_on_kill, attack: 2, defense: 2 }
   - id: 103
@@ -617,7 +618,7 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "Ha elpusztít egy hőst a támadó/védekezőpontja +2-vel nő. Ha a purgatóriumba kerül megidéz 2 Lidérc hőst."
+    passive: "Minden általa elpusztított hős után +2 ATK és +2 DEF. Ha a purgatóriumba kerül megidéz 2 Lidérc hőst."
     traits:
       - { type: growth_on_kill, attack: 2, defense: 2 }
   - id: 104
@@ -632,7 +633,7 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "Ha elpusztít egy hőst a támadó/védekezőpontja +2-vel nő. Körönként egyszer: visszakever egy hőst a pakliba és ellátmányt kap."
+    passive: "Minden általa elpusztított hős után +2 ATK és +2 DEF. Körönként egyszer: visszakever egy hőst a pakliba és ellátmányt kap."
     traits:
       - { type: growth_on_kill, attack: 2, defense: 2 }
   - id: 105
@@ -648,7 +649,7 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "Ha elpusztít egy hőst a támadó/védekezőpontja +2-vel nő."
+    passive: "Minden általa elpusztított hős után +2 ATK és +2 DEF."
     traits:
       - { type: growth_on_kill, attack: 2, defense: 2 }
   - id: 106
@@ -663,7 +664,7 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "Ha elpusztít egy hőst a támadó/védekezőpontja +2-vel nő. Támogató zónában lévő hősöket is támad."
+    passive: "Minden általa elpusztított hős után +2 ATK és +2 DEF. Támogató zónában lévő hősöket is támad."
     traits:
       - { type: growth_on_kill, attack: 2, defense: 2 }
       - { type: reaches_support }
@@ -679,7 +680,7 @@ heroes:
     upkeep_cost: 2
     supply_production: 0
     limit: 0
-    passive: "Megnöveli a pályán lévő Lidércek támadópontját +4-gyel."
+    passive: "Amíg a pályán van, a pályán lévő Lidércek +4 ATK-ot kapnak."
     traits:
       - { type: race_attack_aura, race: Lidérc, amount: 4 }
   - id: 108
@@ -727,7 +728,7 @@ heroes:
     upkeep_cost: 3
     supply_production: 7
     limit: 0
-    passive: "Első Purgatóriumba kerülésekor megidézi Queen Borostyánszívét. Parancsnokként: körönként 7 ellátmányt termel."
+    passive: "Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Queen Borostyánszíve\" lapot. Parancsnokként: körönként 7 ellátmányt termel."
   - id: 202
     name: Arbmortus Quercor
     race: Arbmortus
@@ -740,7 +741,7 @@ heroes:
     upkeep_cost: 2
     supply_production: 0
     limit: 0
-    passive: "Normál támadások ellen +6 DEF. Első Purgatóriumba kerülésekor megidézi Quercor Borostyánszívét."
+    passive: "Normál támadások ellen +6 DEF. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Quercor Borostyánszíve\" lapot."
   - id: 203
     name: Arbmortus Fraxion
     race: Arbmortus
@@ -752,7 +753,7 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "Azonos ATK és DEF esetén csak a célpont kerül Down állapotba. Első Purgatóriumba kerülésekor megidézi Fraxion Borostyánszívét."
+    passive: "Azonos ATK és DEF esetén csak a célpont kerül Down állapotba. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Fraxion Borostyánszíve\" lapot."
   - id: 204
     name: Arbmortus Salixor
     race: Arbmortus
@@ -765,7 +766,7 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "Feltámadás után +6 DEF a következő saját előkészítő fázisig. Első Purgatóriumba kerülésekor megidézi Salixor Borostyánszívét."
+    passive: "Feltámadás után +6 DEF a következő saját előkészítő fázisig. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Salixor Borostyánszíve\" lapot."
   - id: 205
     name: Arbmortus Betularis
     race: Arbmortus
@@ -777,7 +778,7 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "Idézés vagy feltámadás utáni első normál támadása +6 ATK. Első Purgatóriumba kerülésekor megidézi Betularis Borostyánszívét."
+    passive: "Idézés vagy feltámadás utáni első normál támadása +6 ATK. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Betularis Borostyánszíve\" lapot."
   - id: 206
     name: Arbmortus Taxurion
     race: Arbmortus
@@ -789,7 +790,7 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "A célpont −4 DEF-et kap a következő saját előkészítő fázisig. Nem halmozható. Első Purgatóriumba kerülésekor megidézi Taxurion Borostyánszívét."
+    passive: "A célpont −4 DEF-et kap a következő saját előkészítő fázisig. Nem halmozható. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Taxurion Borostyánszíve\" lapot."
   - id: 207
     name: Arbmortus Cedrath
     race: Arbmortus
@@ -802,7 +803,7 @@ heroes:
     upkeep_cost: 2
     supply_production: 0
     limit: 0
-    passive: "Minden más saját aktív Arbmortus +4 DEF-et kap. Nem halmozható. Első Purgatóriumba kerülésekor megidézi Cedrath Borostyánszívét."
+    passive: "Minden más saját aktív Arbmortus +4 DEF-et kap. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Cedrath Borostyánszíve\" lapot."
   - id: 208
     name: Arbmortus Ulmor
     race: Arbmortus
@@ -815,7 +816,7 @@ heroes:
     upkeep_cost: 2
     supply_production: 0
     limit: 0
-    passive: "Képességalapú támadások ellen +6 DEF. Első Purgatóriumba kerülésekor megidézi Ulmor Borostyánszívét."
+    passive: "Képességalapú támadások ellen +6 DEF. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Ulmor Borostyánszíve\" lapot."
   - id: 209
     name: Arbmortus Fagorus
     race: Arbmortus
@@ -827,7 +828,7 @@ heroes:
     upkeep_cost: 2
     supply_production: 0
     limit: 0
-    passive: "Minden más saját aktív Arbmortus után +2 ATK. Maximum +8 ATK. Első Purgatóriumba kerülésekor megidézi Fagorus Borostyánszívét."
+    passive: "Minden más saját aktív Arbmortus után +2 ATK. Maximum +8 ATK. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Fagorus Borostyánszíve\" lapot."
   - id: 210
     name: Arbmortus Populath
     race: Arbmortus
@@ -839,7 +840,7 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "Feltámadásonként tartósan +2 ATK és +2 DEF. Maximum +6 ATK és +6 DEF. Első Purgatóriumba kerülésekor megidézi Populath Borostyánszívét."
+    passive: "Feltámadásonként tartósan +2 ATK és +2 DEF. Maximum +6 ATK és +6 DEF. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Populath Borostyánszíve\" lapot."
 special_heroes:
   - id: 50
     name: Baron Ciambron (Giganto Brachius Lacertus)
@@ -854,7 +855,7 @@ special_heroes:
     upkeep_cost: 4
     supply_production: 0
     limit: 0
-    passive: "Amint megidézésre kerül ez a Hős vele együtt megidéződik 2 Giganto Brachius Hős is."
+    passive: "Amint megidézésre kerül ez a Hős vele együtt megidéződik 2 \"Giganto Brachius\" Hős is."
     traits:
       - { type: summon_with, heroes: [51, 52] }
   # The sheet has one Giganto Brachius card; two are summoned, so there
@@ -953,7 +954,7 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor Arbmortus Queen aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Queen azonnal meghal."
+    passive: "Megidézésekor \"Arbmortus Queen\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Queen\" azonnal meghal."
   - id: 251
     name: Quercor Borostyánszíve
     race: Arbmortus
@@ -965,7 +966,7 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor Arbmortus Quercor aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Quercor azonnal meghal."
+    passive: "Megidézésekor \"Arbmortus Quercor\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Quercor\" azonnal meghal."
   - id: 252
     name: Fraxion Borostyánszíve
     race: Arbmortus
@@ -977,7 +978,7 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor Arbmortus Fraxion aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Fraxion azonnal meghal."
+    passive: "Megidézésekor \"Arbmortus Fraxion\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Fraxion\" azonnal meghal."
   - id: 253
     name: Salixor Borostyánszíve
     race: Arbmortus
@@ -989,7 +990,7 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor Arbmortus Salixor aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Salixor azonnal meghal."
+    passive: "Megidézésekor \"Arbmortus Salixor\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Salixor\" azonnal meghal."
   - id: 254
     name: Betularis Borostyánszíve
     race: Arbmortus
@@ -1001,7 +1002,7 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor Arbmortus Betularis aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Betularis azonnal meghal."
+    passive: "Megidézésekor \"Arbmortus Betularis\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Betularis\" azonnal meghal."
   - id: 255
     name: Taxurion Borostyánszíve
     race: Arbmortus
@@ -1013,7 +1014,7 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor Arbmortus Taxurion aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Taxurion azonnal meghal."
+    passive: "Megidézésekor \"Arbmortus Taxurion\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Taxurion\" azonnal meghal."
   - id: 256
     name: Cedrath Borostyánszíve
     race: Arbmortus
@@ -1025,7 +1026,7 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor Arbmortus Cedrath aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Cedrath azonnal meghal."
+    passive: "Megidézésekor \"Arbmortus Cedrath\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Cedrath\" azonnal meghal."
   - id: 257
     name: Ulmor Borostyánszíve
     race: Arbmortus
@@ -1037,7 +1038,7 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor Arbmortus Ulmor aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Ulmor azonnal meghal."
+    passive: "Megidézésekor \"Arbmortus Ulmor\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Ulmor\" azonnal meghal."
   - id: 258
     name: Fagorus Borostyánszíve
     race: Arbmortus
@@ -1049,7 +1050,7 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor Arbmortus Fagorus aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Fagorus azonnal meghal."
+    passive: "Megidézésekor \"Arbmortus Fagorus\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Fagorus\" azonnal meghal."
   - id: 259
     name: Populath Borostyánszíve
     race: Arbmortus
@@ -1061,9 +1062,9 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor Arbmortus Populath aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Populath azonnal meghal."
+    passive: "Megidézésekor \"Arbmortus Populath\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Populath\" azonnal meghal."
 
-# Battlefields (Csataterek), new in v10. The engine has no battlefields yet;
+# Battlefields (Csataterek), listed since v10. The engine has no battlefields yet;
 # they're listed so the card data is complete.
 battlefields:
   - { id: 9001, name: Arbmortus erdő, text: "A csata kezdetén minden hős 2 Genomot veszít, kivéve az Arbmortus hősöket." }

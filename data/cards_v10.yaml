@@ -1,0 +1,1071 @@
+# Card set v10 (card_set: v10) — the CURRENT cards, from
+# GemKnight_kartyak_no_archetype_v10.xlsx. They replace the legacy set
+# (cards_legacy.yaml), which stays frozen for old replays. A card keeps its
+# id across sets when it is the same card, even if its numbers changed.
+#
+# Names and texts are copied from the sheet. `text` is what the card says;
+# `effect` / `traits` are the parts the engine enforces. Effects of type
+# `manual` (and hero `passive` text without a matching trait) are shown to
+# the players but resolved by hand.
+#
+# Hero "Ellátmány" is used as both summon cost and per-turn upkeep. A
+# commander's "Parancsnok képesség: N ellátmány/kör" is its supply
+# production.
+
+abilities:
+  # -- Kano Obshole ---------------------------------------------------------
+  - id: 2001
+    name: Lunaris Slash
+    heroes: [2]
+    genome_cost: 2
+    limit: 0
+    text: "Egy Genom támadás mely a kard pengéjének ívét kihasználva ölt formát amely egy félholdra hasonlít."
+    effect: { type: attack, power: 10 }
+  - id: 2002
+    name: Solaris Expolsion
+    heroes: [2]
+    genome_cost: 1 # "1+" on the sheet
+    limit: 0
+    effect: { type: attack, power: 14 }
+  - id: 2003
+    name: Frozen World
+    heroes: [2]
+    genome_cost: 3
+    limit: 0
+    effect: { type: manual }
+  - id: 2004
+    name: Star Mirage
+    heroes: [2]
+    genome_cost: 1
+    limit: 0
+    effect: { type: attack, power: 8 }
+  - id: 2005
+    name: Meteor Rain!
+    heroes: [2]
+    genome_cost: 1
+    limit: 0
+    effect: { type: attack, power: 6 }
+  - id: 2006
+    name: Lightyear
+    heroes: [2]
+    genome_cost: 1 # "1+"; the lasting card is simplified to one dodge
+    limit: 0
+    text: "Képes elkerülni egy támadást vagy képességet. Ha elfogy a Genom a lap megsemmisül."
+    effect: { type: block, self_only: true }
+
+  # -- Rose Rubillion -------------------------------------------------------
+  - id: 2007
+    name: Thor Rain
+    heroes: [3]
+    genome_cost: 1
+    limit: 0
+    text: "Képes 3 Hőst egyszerre támadni."
+    effect: { type: attack, power: 4, extra_targets: 2 }
+  - id: 2008
+    name: Rosebush Sentinel
+    heroes: [3]
+    genome_cost: 1
+    limit: 0
+    text: "Képes blokkolni egy támadást."
+    effect: { type: block }
+  - id: 2009
+    name: Whirling Spire Spear
+    heroes: [3]
+    genome_cost: 4
+    limit: 0
+    effect: { type: attack, power: 18 }
+  - id: 2010
+    name: Roseus Catena
+    heroes: [3]
+    genome_cost: 2
+    limit: 0
+    text: "2 kiválasztott ellenséges Hőssel nem lehet támadni 1 körig."
+    effect: { type: disable, extra_targets: 1 }
+
+  # -- Tristan Saphiremore --------------------------------------------------
+  - id: 2011
+    name: Lightning Strike
+    heroes: [4]
+    genome_cost: 2
+    limit: 0
+    text: "Képes támogató hősöket támadni. A képesség használata után el kell dobni a felszerelést."
+    effect: { type: attack, power: 8, reaches_support: true, discard_equipment: true }
+  - id: 2012
+    name: Shockwave
+    heroes: [4]
+    genome_cost: 2
+    limit: 0
+    text: "1 körig nem lehet egyik Hőssel sem támadni (Kivéve az adott hőst)"
+    effect: { type: manual }
+  - id: 2013
+    name: Lightning Speed
+    heroes: [4]
+    genome_cost: 2
+    limit: 0
+    text: "A képesség aktiválásának körében képes elkerülni egy támadást."
+    effect: { type: block, self_only: true }
+
+  # -- William Amethorn -----------------------------------------------------
+  - id: 2014
+    name: Lumin Igratis
+    heroes: [5]
+    genome_cost: 2
+    limit: 0
+    text: "Képes 3 Hőst egyszerre támadni beleértve a Támogató karaktereket is."
+    effect: { type: attack, power: 6, extra_targets: 2, reaches_support: true }
+  - id: 2015
+    name: Lumin Impact
+    heroes: [5]
+    genome_cost: 3
+    limit: 0
+    effect: { type: attack, power: 10 }
+  - id: 2016
+    name: Luminis Blade
+    heroes: [5]
+    genome_cost: 1
+    limit: 0
+    text: "Képes Támogató Hősöket támadni."
+    effect: { type: attack, power: 4, reaches_support: true }
+  - id: 2017
+    name: Ametist Seal
+    heroes: [5]
+    genome_cost: 3
+    limit: 0
+    text: "Képes egy Hőst Down pozícióba fordítani a párbaj végéig. (Nem lehet visszafordítani)"
+    effect: { type: seal }
+
+  # -- Moris Jadelion -------------------------------------------------------
+  - id: 2018
+    name: Shadow Jail
+    heroes: [1]
+    genome_cost: 2
+    limit: 0
+    text: "Egy kiválasztott ellenséges Hős nem támadhat a párbaj végéig."
+    effect: { type: disable, permanent: true }
+  - id: 2019
+    name: Dark Shadow Blade
+    heroes: [1]
+    genome_cost: 4
+    limit: 0
+    text: "Képes átszúrni egy blokkoló képességet."
+    effect: { type: attack, power: 16, unblockable: true }
+
+  # -- Baron Ciambron (also usable by his Giganto form) ----------------------
+  - id: 2020
+    name: Ector Spinalis
+    heroes: [6, 50]
+    genome_cost: 2
+    limit: 0
+    effect: { type: attack, power: 10 }
+  - id: 2021
+    name: Rectus Medialis
+    heroes: [6, 50]
+    genome_cost: 2
+    limit: 0
+    text: "Ha aktiválsz egy támadó képességet kap +10 támadópontot."
+    effect: { type: buff, attack: 10 }
+  - id: 2022
+    name: Giganto Explosio
+    heroes: [6, 50]
+    genome_cost: 5
+    limit: 0
+    text: "Képes az összes Hőst támadni a pályán beleértve a támogató Hősöket is."
+    effect: { type: attack, power: 15, all_targets: true, reaches_support: true }
+  - id: 2023
+    name: Anima Exos
+    heroes: [6]
+    genome_cost: 2
+    limit: 0
+    text: "Meg tud idézni egy speciális karaktert."
+    effect: { type: summon_special, hero: 50, role: attacker }
+  - id: 2024
+    name: Gladius Grade
+    heroes: [6, 50]
+    genome_cost: 4
+    limit: 0
+    text: "Ha aktiválják ezt a képességet"
+    effect: { type: manual }
+
+  # -- George Achatellus ----------------------------------------------------
+  - id: 2025
+    name: Image Prison
+    heroes: [7]
+    genome_cost: 3
+    limit: 0
+    text: "Azonnal a purgatóriumba küldi a legyőzött Hőst."
+    effect: { type: attack, power: 8, purge: true }
+  - id: 2026
+    name: X-Tension
+    heroes: [7]
+    genome_cost: 3
+    limit: 0
+    effect: { type: attack, power: 10 }
+  - id: 2027
+    name: Infinitus Volneris
+    heroes: [7]
+    genome_cost: 0
+    limit: 0
+    text: "Képes egyszerre 2 Hőst támadni."
+    effect: { type: attack, power: 4, extra_targets: 1 }
+  - id: 2028
+    name: Invicibility Dead
+    heroes: [7]
+    genome_cost: 5
+    limit: 0
+    text: "Ha aktiválják ezt a képességet nem lehet blokkolni."
+    effect: { type: attack, power: 16, unblockable: true }
+
+  # -- Emily Aquarion -------------------------------------------------------
+  - id: 2029
+    name: Aquarius Benedictus
+    heroes: [8]
+    genome_cost: 4
+    limit: 0
+    text: "Képes visszahozni egy Hőst a Purgatóriumból."
+    effect: { type: resurrect_hero }
+  - id: 2030
+    name: Brain storm
+    heroes: [8]
+    genome_cost: 2
+    limit: 0
+    effect: { type: attack, power: 8 }
+
+  # -- Leo Gulae (and his special forms) ------------------------------------
+  - id: 2101
+    name: Dark Claws
+    heroes: [101, 150, 151, 152, 153]
+    genome_cost: 3
+    limit: 0
+    text: "Képes 3 Hőst támadni a Frontvonalon."
+    effect: { type: attack, power: 10, extra_targets: 2 }
+  - id: 2102
+    name: Greedy Claws
+    heroes: [101, 150, 151, 152, 153]
+    genome_cost: 5
+    limit: 0
+    text: "Képes egy támadás támadópontjait a felére csökkenteni."
+    effect: { type: attack, power: 16 } # the halving is resolved by hand
+  - id: 2103
+    name: Libération
+    heroes: [101]
+    genome_cost: 3
+    limit: 0
+    text: "Képes megidézni egy Speciális Lidérc király karaktert."
+    effect: { type: summon_special, hero: 150, role: attacker }
+
+  # -- Lidérc ---------------------------------------------------------------
+  - id: 2104
+    name: Vérszomj
+    heroes: [102, 103, 104, 105, 106, 107, 108, 109]
+    genome_cost: 3
+    limit: 0
+    text: "Válassz ki 2 Lidérc hőst a frontvonalról, küldd a purgatóriumba, majd az aktiváló hős megkapja ezek támadó és védelmi pontjait."
+    effect: { type: sacrifice, race: Lidérc, count: 2 }
+  # -- Arbmortus (new in v10) -------------------------------------------------
+  # Most of their effects aren't enforced yet; players apply them by hand.
+  - id: 2201
+    name: Furor Silvae
+    heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
+    genome_cost: 2
+    limit: 0
+    text: "Támadó. Minden más saját aktív Arbmortus után +4 ATK, maximum +16. Ha az ATK meghaladja a célpont DEF-jét, a célpont azonnal Purgatóriumba kerül."
+    effect: { type: manual }
+  - id: 2202
+    name: Cortex Aeternus
+    heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
+    genome_cost: 1
+    limit: 0
+    text: "Reaction. A megtámadott Arbmortus +6 DEF-et kap a következő előkészítő fázisig."
+    effect: { type: manual }
+  - id: 2203
+    name: Custodia Succini
+    heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
+    genome_cost: 2
+    limit: 0
+    text: "Reaction. A megtámadott Borostyánszív immunis a támadásokra a következő előkészítő fázisig."
+    effect: { type: manual }
+  - id: 2204
+    name: Vita Terrae
+    heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
+    genome_cost: 1
+    limit: 0
+    text: "Támogató. Egy aktív Arbmortus használhatja. Azonnal +3 ellátmány."
+    effect: { type: manual }
+  - id: 2205
+    name: Radix Impalement
+    heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
+    genome_cost: 1
+    limit: 0
+    text: "Támadó. +6 ATK az adott támadásra."
+    effect: { type: attack, power: 6 }
+  - id: 2206
+    name: Toxicum Silvae
+    heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
+    genome_cost: 2
+    limit: 0
+    text: "Támadó. A célpont −6 DEF-et kap a következő saját előkészítő fázisáig. Nem halmozható."
+    effect: { type: manual }
+items:
+  - id: 4001
+    name: Csata Kürt
+    limit: 0
+    text: "Minden Lovag Hős támadópontja +4-gyel növekszik."
+    effect: { type: buff_class, class: Lovag, attack: 4 }
+  - id: 4002
+    name: Csata Dob
+    limit: 0
+    text: "Minden Lovag Hős védelmipontja +2-vel növekszik."
+    reaction: true
+    effect: { type: buff_class, class: Lovag, defense: 2 }
+  - id: 4003
+    name: Lumivera Elixir
+    limit: 0
+    text: "Visszatölti egy Hős genomját 2-vel"
+    effect: { type: restore_genome, amount: 2 }
+  - id: 4004
+    name: Triagenoid
+    limit: 0
+    text: "Aktiváláskor kiválasztasz egy saját Hőst valamint az ellenfél egyik Hősét ezután csak egymást támadhatják."
+    effect: { type: duel }
+  - id: 4005
+    name: Vakító Villanás
+    limit: 0
+    text: "Abban a körben amiben aktiválták egyik fél sem támadhat."
+    reaction: true
+    effect: { type: lock_attacks }
+  - id: 4006
+    name: Hulla tetem
+    limit: 0
+    text: "Ha van 'Lidérc' hős a pályán minden purgatóriumba küldött Hős után +1 Ellátmányt kap."
+    effect: { type: manual }
+  - id: 4007
+    name: Erősítés
+    limit: 0
+    text: "Ha az ellenfélnek 2-vel több hőse van a frontvonalon, 4 ellátmányért a pakliból a frontvonalra idézhetsz egy hőst."
+    effect: { type: reinforce, cost: 4, margin: 2 }
+  - id: 4008
+    name: Támogatás
+    limit: 0
+    text: "2 ellátmányért a paklidból a kezedbe vehetsz egy hőst."
+    effect: { type: search_hero, cost: 2 }
+  - id: 4009
+    name: Barikád
+    limit: 0
+    text: "Válassz ki 2 zónát a frontvonalon, az ellenfél ebben a körben nem támadhatja az ott lévő hősöket."
+    reaction: true
+    effect: { type: protect, zones: 2 }
+  - id: 4011
+    name: Nyílzápor
+    limit: 0
+    text: "Neutrális. 2 ellátmányért 6 ATK-kal támadhat 2 Support zónában lévő hőst. Körönként egyszer újraaktiválható, 2 ellátmányért."
+    effect: { type: manual }
+# Velora, Silen, Smaragd páncél, Mirravelis and Opál páncél belong to Luna
+# and Lana Smaragon and Chery Opalot, who have no hero card yet.
+equipment:
+  - { id: 3001, name: Solcarios, heroes: [2], attack_bonus: 8, defense_bonus: 0, limit: 0 }
+  - { id: 3002, name: Obszidián Páncél, heroes: [2], attack_bonus: 0, defense_bonus: 2, limit: 0 }
+  - { id: 3003, name: Fortirosa, heroes: [3], attack_bonus: 4, defense_bonus: 0, limit: 0 }
+  - { id: 3004, name: Rubint Páncél, heroes: [3], attack_bonus: 0, defense_bonus: 6, limit: 0 }
+  - { id: 3005, name: Voltaris, heroes: [4], attack_bonus: 8, defense_bonus: 0, limit: 0 }
+  - { id: 3006, name: Zafír Páncél, heroes: [4], attack_bonus: 0, defense_bonus: 10, limit: 0 }
+  - { id: 3007, name: Persevalor, heroes: [5], attack_bonus: 6, defense_bonus: 0, limit: 0 }
+  - { id: 3008, name: Ametiszt Páncél, heroes: [5], attack_bonus: 0, defense_bonus: 6, limit: 0 }
+  - { id: 3010, name: Noctyra, heroes: [1], attack_bonus: 14, defense_bonus: 0, limit: 0 }
+  - { id: 3011, name: Jáde páncél, heroes: [1], attack_bonus: 0, defense_bonus: 6, limit: 0 }
+  - { id: 3012, name: Artivaris, heroes: [7], attack_bonus: 8, defense_bonus: 0, limit: 0 }
+  - { id: 3013, name: Citrin Páncél, heroes: [7], attack_bonus: 0, defense_bonus: 6, limit: 0 }
+  - { id: 3014, name: Fortivar, heroes: [6, 50], attack_bonus: 16, defense_bonus: 6, limit: 0 }
+  - { id: 3015, name: Cianit Páncél, heroes: [6, 50], attack_bonus: 0, defense_bonus: 4, limit: 0 }
+
+heroes:
+  # -- Lovagrend (knights) --------------------------------------------------
+  - id: 1
+    name: Moris Jadelion
+    race: Ember
+    archetype: Lovagrend
+    class: Lovag
+    rank: Parancsnok
+    roles: [attacker]
+    attack: 40
+    defense: 36
+    genome: 10
+    upkeep_cost: 5
+    supply_production: 5
+    limit: 0
+    passive: "Ha 1-nél több Hős van az ellenfél Frontvonalán minden hős után +4-gyel nő a támadópontja és a védekezőpontja."
+    traits:
+      - { type: per_enemy_frontline, attack: 4, defense: 4, min: 2 }
+  - id: 2
+    name: Kano Obshole
+    race: Ember
+    archetype: Lovagrend
+    class: Lovag
+    rank: Másodosztály
+    roles: [attacker]
+    attack: 14
+    defense: 10
+    genome: 4
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Ha Tristan Saphiremore/Rose Rubillion/William Amethorn/Luna Smaragon/Lana Smaragon/Chery Opalot Hősök közül legalább egy a pályán van a te oldaladon, akkor +4 Támadó pontot kap."
+    traits:
+      - type: with_allies_attack
+        names: [Tristan Saphiremore, Rose Rubillion, William Amethorn, Luna Smaragon, Lana Smaragon, Chery Opalot]
+        amount: 4
+  - id: 3
+    name: Rose Rubillion
+    race: Ember
+    archetype: Lovagrend
+    class: Lovag
+    rank: Másodosztály
+    roles: [attacker]
+    attack: 18
+    defense: 12
+    genome: 5
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Ha Down pozícióba vagy a temetőbe kerül Tristan Saphiremore/William Amethorn/Luna Smaragon/Lana Smaragon/Chery Opalot/Kano Obshole Hős egyike akkor +6 támadópontot kap."
+    traits:
+      - type: growth_on_ally_down
+        names: [Tristan Saphiremore, William Amethorn, Luna Smaragon, Lana Smaragon, Chery Opalot, Kano Obshole]
+        attack: 6
+  - id: 4
+    name: Tristan Saphiremore
+    race: Ember
+    archetype: Lovagrend
+    class: Lovag
+    rank: Harmadosztály
+    roles: [attacker]
+    attack: 12
+    defense: 8
+    genome: 3
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Körönként egyszer a vegyes pakliból keres egy felszerelés lapot."
+    traits:
+      - type: search_equipment_per_turn
+  - id: 5
+    name: William Amethorn
+    race: Ember
+    archetype: Lovagrend
+    class: Lovag
+    rank: Harmadosztály
+    roles: [attacker, defender]
+    taunt: right
+    attack: 10
+    defense: 10
+    genome: 3
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "A csatatér minden fényesség szintje után +4 támadó és +1 Genomot kap."
+  - id: 6
+    name: Baron Ciambron
+    race: Ember
+    archetype: Lovagrend
+    class: Lovag
+    rank: Parancsnok
+    roles: [attacker]
+    attack: 36
+    defense: 34
+    genome: 8
+    upkeep_cost: 4
+    supply_production: 3
+    limit: 0
+    passive: "Ha Baron Ciambron a pályán van, minden Lovag védelme +6-tal nő."
+    traits:
+      - { type: class_defense_aura, class: Lovag, amount: 6 }
+  - id: 7
+    name: George Achatellus
+    race: Ember
+    archetype: Lovagrend
+    class: Lovag
+    rank: Alparancsnok
+    roles: [attacker]
+    attack: 28
+    defense: 18
+    genome: 7
+    upkeep_cost: 3
+    supply_production: 1 # "1+ ellátmány/kör"
+    limit: 0
+    passive: "Ha egyedül van a Frontvonalon kap +5 védelmipontot."
+    traits:
+      - { type: alone_defense, amount: 5 }
+  - id: 8
+    name: Emily Aquarion
+    race: Ember
+    archetype: Lovagrend
+    class: Lovag
+    rank: Elsőosztály
+    roles: [attacker, support]
+    attack: 14
+    defense: 10
+    genome: 6
+    upkeep_cost: 2
+    supply_production: 0
+    limit: 0
+    passive: "Ha támogató zónában van 2 Genomot felhasználva visszahozhat egy Hőst a Down pozícióból."
+    abilities: [support_revive]
+  - id: 9
+    name: Hemat Brayden
+    race: Ember
+    archetype: Lovagrend
+    class: Lovag
+    rank: Elsőtiszt
+    roles: [support, defender]
+    taunt: left
+    attack: 10
+    defense: 20
+    genome: 3
+    upkeep_cost: 2
+    supply_production: 0
+    limit: 0
+    passive: "Körönként egyszer visszatölti minden Hős Genomját 1-gyel."
+    traits:
+      - { type: genome_aura, amount: 1 }
+  - id: 10
+    name: Burt Rodonit
+    race: Ember
+    archetype: Lovagrend
+    class: Lovag
+    rank: Elsőosztály
+    roles: [defender]
+    taunt: both
+    attack: 10
+    defense: 20
+    genome: 4
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Ha Rosemarry Rodonit a pályán van, a védelme +10-zel nő."
+    traits:
+      - { type: with_allies_defense, names: [Rosemarry Rodonit], amount: 10 }
+  - id: 12
+    name: Rosemarry Rodonit
+    race: Ember
+    archetype: Lovagrend
+    class: Lovag
+    roles: [attacker]
+    attack: 18
+    defense: 10
+    genome: 5
+    upkeep_cost: 2
+    supply_production: 0
+    limit: 0
+    passive: "Ha Burt Rodonit a pályán van, a támadópontja +10-zel nő."
+    traits:
+      - { type: with_allies_attack, names: [Burt Rodonit], amount: 10 }
+  # A merchant, so both decks may hire him.
+  - id: 11
+    name: Theodor Monteo
+    race: Ember
+    class: Kereskedő
+    roles: [support]
+    attack: 0
+    defense: 6
+    genome: 3
+    upkeep_cost: 0
+    supply_production: 3
+    limit: 0
+    passive: "Minden körben ad 3 ellátmányt."
+
+  # -- Lidércek (wraiths) ----------------------------------------------------
+  - id: 101
+    name: Leo Gulae
+    race: Lidérc
+    archetype: Lidércek
+    class: Harcos
+    rank: Alparancsnok
+    roles: [attacker]
+    attack: 30
+    defense: 22
+    genome: 6
+    upkeep_cost: 3
+    supply_production: 0
+    limit: 0
+    passive: "A támadását nem lehet elkerüli. Parancsnokként: minden legyőzött hős után +5 ellátmány."
+    traits:
+      - { type: unavoidable }
+      - { type: kill_bounty, supply: 5 }
+  - id: 102
+    name: Lidérc
+    race: Lidérc
+    archetype: Lidércek
+    class: Harcos
+    roles: [attacker]
+    attack: 10
+    defense: 8
+    genome: 3
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Ha elpusztít egy hőst a támadó/védekezőpontja +2-vel nő."
+    traits:
+      - { type: growth_on_kill, attack: 2, defense: 2 }
+  - id: 103
+    name: Lidérc Noctigemis
+    race: Lidérc
+    archetype: Lidércek
+    class: Harcos
+    roles: [attacker]
+    attack: 12
+    defense: 8
+    genome: 3
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Ha elpusztít egy hőst a támadó/védekezőpontja +2-vel nő. Ha a purgatóriumba kerül megidéz 2 Lidérc hőst."
+    traits:
+      - { type: growth_on_kill, attack: 2, defense: 2 }
+  - id: 104
+    name: Lidérc Vorare
+    race: Lidérc
+    archetype: Lidércek
+    class: Harcos
+    roles: [attacker]
+    attack: 8
+    defense: 6
+    genome: 3
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Ha elpusztít egy hőst a támadó/védekezőpontja +2-vel nő. Körönként egyszer: visszakever egy hőst a pakliba és ellátmányt kap."
+    traits:
+      - { type: growth_on_kill, attack: 2, defense: 2 }
+  - id: 105
+    name: Lidérc Tenax
+    race: Lidérc
+    archetype: Lidércek
+    class: Harcos
+    roles: [attacker, defender]
+    taunt: left
+    attack: 10
+    defense: 14
+    genome: 3
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Ha elpusztít egy hőst a támadó/védekezőpontja +2-vel nő."
+    traits:
+      - { type: growth_on_kill, attack: 2, defense: 2 }
+  - id: 106
+    name: Lidérc Velox
+    race: Lidérc
+    archetype: Lidércek
+    class: Harcos
+    roles: [attacker]
+    attack: 10
+    defense: 8
+    genome: 3
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Ha elpusztít egy hőst a támadó/védekezőpontja +2-vel nő. Támogató zónában lévő hősöket is támad."
+    traits:
+      - { type: growth_on_kill, attack: 2, defense: 2 }
+      - { type: reaches_support }
+  - id: 107
+    name: Lidérc Lovag Skorvax
+    race: Lidérc
+    archetype: Lidércek
+    class: Harcos
+    roles: [attacker]
+    attack: 16
+    defense: 12
+    genome: 4
+    upkeep_cost: 2
+    supply_production: 0
+    limit: 0
+    passive: "Megnöveli a pályán lévő Lidércek támadópontját +4-gyel."
+    traits:
+      - { type: race_attack_aura, race: Lidérc, amount: 4 }
+  - id: 108
+    name: Lidérc Lovag Tenebris
+    race: Lidérc
+    archetype: Lidércek
+    class: Harcos
+    roles: [attacker]
+    attack: 20
+    defense: 10
+    genome: 4
+    upkeep_cost: 2
+    supply_production: 0
+    limit: 0
+    passive: "Képes egy felszerelést kikeresni a pakliból."
+  - id: 109
+    name: Lidérc Lovag Brutagar
+    race: Lidérc
+    archetype: Lidércek
+    class: Harcos
+    roles: [defender]
+    taunt: both
+    attack: 16
+    defense: 24
+    genome: 4
+    upkeep_cost: 2
+    supply_production: 0
+    limit: 0
+    passive: "Ha a pályára kerül csak őt lehet támadni."
+    traits:
+      - { type: guardian }
+
+  # -- Arbmortus (new in v10) -------------------------------------------------
+  # Their passives (and the Borostyánszív summons) are shown to the players
+  # and resolved by hand for now.
+  - id: 201
+    name: Arbmortus Queen
+    race: Arbmortus
+    archetype: Arbmortus
+    rank: Parancsnok
+    roles: [attacker]
+    attack: 36
+    defense: 42
+    genome: 4
+    upkeep_cost: 3
+    supply_production: 7
+    limit: 0
+    passive: "Első Purgatóriumba kerülésekor megidézi Queen Borostyánszívét. Parancsnokként: körönként 7 ellátmányt termel."
+  - id: 202
+    name: Arbmortus Quercor
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [defender]
+    taunt: both
+    attack: 10
+    defense: 22
+    genome: 2
+    upkeep_cost: 2
+    supply_production: 0
+    limit: 0
+    passive: "Normál támadások ellen +6 DEF. Első Purgatóriumba kerülésekor megidézi Quercor Borostyánszívét."
+  - id: 203
+    name: Arbmortus Fraxion
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [attacker]
+    attack: 20
+    defense: 12
+    genome: 2
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Azonos ATK és DEF esetén csak a célpont kerül Down állapotba. Első Purgatóriumba kerülésekor megidézi Fraxion Borostyánszívét."
+  - id: 204
+    name: Arbmortus Salixor
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [defender]
+    taunt: both
+    attack: 8
+    defense: 16
+    genome: 3
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Feltámadás után +6 DEF a következő saját előkészítő fázisig. Első Purgatóriumba kerülésekor megidézi Salixor Borostyánszívét."
+  - id: 205
+    name: Arbmortus Betularis
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [attacker]
+    attack: 14
+    defense: 10
+    genome: 2
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Idézés vagy feltámadás utáni első normál támadása +6 ATK. Első Purgatóriumba kerülésekor megidézi Betularis Borostyánszívét."
+  - id: 206
+    name: Arbmortus Taxurion
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [attacker]
+    attack: 16
+    defense: 12
+    genome: 3
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "A célpont −4 DEF-et kap a következő saját előkészítő fázisig. Nem halmozható. Első Purgatóriumba kerülésekor megidézi Taxurion Borostyánszívét."
+  - id: 207
+    name: Arbmortus Cedrath
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [defender]
+    taunt: both
+    attack: 12
+    defense: 24
+    genome: 3
+    upkeep_cost: 2
+    supply_production: 0
+    limit: 0
+    passive: "Minden más saját aktív Arbmortus +4 DEF-et kap. Nem halmozható. Első Purgatóriumba kerülésekor megidézi Cedrath Borostyánszívét."
+  - id: 208
+    name: Arbmortus Ulmor
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [defender]
+    taunt: both
+    attack: 10
+    defense: 20
+    genome: 2
+    upkeep_cost: 2
+    supply_production: 0
+    limit: 0
+    passive: "Képességalapú támadások ellen +6 DEF. Első Purgatóriumba kerülésekor megidézi Ulmor Borostyánszívét."
+  - id: 209
+    name: Arbmortus Fagorus
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [attacker]
+    attack: 22
+    defense: 14
+    genome: 2
+    upkeep_cost: 2
+    supply_production: 0
+    limit: 0
+    passive: "Minden más saját aktív Arbmortus után +2 ATK. Maximum +8 ATK. Első Purgatóriumba kerülésekor megidézi Fagorus Borostyánszívét."
+  - id: 210
+    name: Arbmortus Populath
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [attacker]
+    attack: 12
+    defense: 8
+    genome: 1
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Feltámadásonként tartósan +2 ATK és +2 DEF. Maximum +6 ATK és +6 DEF. Első Purgatóriumba kerülésekor megidézi Populath Borostyánszívét."
+special_heroes:
+  - id: 50
+    name: Baron Ciambron (Giganto Brachius Lacertus)
+    race: Ember
+    archetype: Lovagrend
+    class: Lovag
+    rank: Parancsnok
+    roles: [attacker]
+    attack: 50
+    defense: 42
+    genome: 8
+    upkeep_cost: 4
+    supply_production: 0
+    limit: 0
+    passive: "Amint megidézésre kerül ez a Hős vele együtt megidéződik 2 Giganto Brachius Hős is."
+    traits:
+      - { type: summon_with, heroes: [51, 52] }
+  # The sheet has one Giganto Brachius card; two are summoned, so there
+  # are two numbered copies.
+  - id: 51
+    name: Giganto Brachius I
+    race: Genom megtestesülés
+    archetype: Lovagrend
+    roles: [attacker]
+    attack: 20
+    defense: 20
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+  - id: 52
+    name: Giganto Brachius II
+    race: Genom megtestesülés
+    archetype: Lovagrend
+    roles: [attacker]
+    attack: 20
+    defense: 20
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+  - id: 150
+    name: Léo Gulae Uns
+    race: Lidérc
+    archetype: Lidércek
+    class: Harcos
+    rank: Alparancsnok
+    roles: [attacker]
+    attack: 36
+    defense: 22
+    genome: 7
+    upkeep_cost: 3
+    supply_production: 0
+    limit: 0
+    passive: "A támadását nem lehet elkerülni."
+    traits: [{ type: unavoidable }]
+  - id: 151
+    name: Léo Gulae Deux
+    race: Lidérc
+    archetype: Lidércek
+    class: Harcos
+    rank: Lovagparancsnok
+    roles: [attacker]
+    attack: 36
+    defense: 28
+    genome: 8
+    upkeep_cost: 4
+    supply_production: 0
+    limit: 0
+    passive: "A támadását nem lehet elkerülni."
+    traits: [{ type: unavoidable }]
+  - id: 152
+    name: Léo Gulae Trois
+    race: Lidérc
+    archetype: Lidércek
+    class: Harcos
+    rank: Lovagparancsnok
+    roles: [attacker]
+    attack: 46
+    defense: 38
+    genome: 9
+    upkeep_cost: 4
+    supply_production: 0
+    limit: 0
+    passive: "A támadását nem lehet elkerülni."
+    traits: [{ type: unavoidable }]
+  - id: 153
+    name: Léo Gulae Quatre
+    race: Lidérc
+    archetype: Lidércek
+    class: Harcos
+    rank: Legenda
+    roles: [attacker]
+    attack: 60
+    defense: 52
+    genome: 10
+    upkeep_cost: 5
+    supply_production: 0
+    limit: 0
+    passive: "A támadását nem lehet elkerülni."
+    traits: [{ type: unavoidable }]
+  # -- Arbmortus Borostyánszív (amber hearts, new in v10) ---------------------
+  - id: 250
+    name: Queen Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Queen aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Queen azonnal meghal."
+  - id: 251
+    name: Quercor Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Quercor aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Quercor azonnal meghal."
+  - id: 252
+    name: Fraxion Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Fraxion aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Fraxion azonnal meghal."
+  - id: 253
+    name: Salixor Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Salixor aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Salixor azonnal meghal."
+  - id: 254
+    name: Betularis Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Betularis aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Betularis azonnal meghal."
+  - id: 255
+    name: Taxurion Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Taxurion aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Taxurion azonnal meghal."
+  - id: 256
+    name: Cedrath Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Cedrath aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Cedrath azonnal meghal."
+  - id: 257
+    name: Ulmor Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Ulmor aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Ulmor azonnal meghal."
+  - id: 258
+    name: Fagorus Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Fagorus aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Fagorus azonnal meghal."
+  - id: 259
+    name: Populath Borostyánszíve
+    race: Arbmortus
+    archetype: Arbmortus
+    roles: [support]
+    attack: 0
+    defense: 2
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 0
+    limit: 0
+    passive: "Megidézésekor Arbmortus Populath aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, Arbmortus Populath azonnal meghal."
+
+# Battlefields (Csataterek), new in v10. The engine has no battlefields yet;
+# they're listed so the card data is complete.
+battlefields:
+  - { id: 9001, name: Arbmortus erdő, text: "A csata kezdetén minden hős 2 Genomot veszít, kivéve az Arbmortus hősöket." }
+  - { id: 9002, name: Tömegsírok mezeje, text: "Minden Lidérc +4 ATK-ot kap." }
+  - { id: 9003, name: Gyakorlópálya, text: "Minden Lovag hős +2 ATK-ot és +2 DEF-et kap." }

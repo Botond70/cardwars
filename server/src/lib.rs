@@ -894,6 +894,8 @@ mod card_set_tests {
     use super::*;
 
     const CARDS: &str = include_str!("../../data/cards.yaml");
+    const CARDS_V10: &str = include_str!("../../data/cards_v10.yaml");
+    const DECKS_V10: &str = include_str!("../../data/decks_v10.yaml");
     const CARDS_LEGACY: &str = include_str!("../../data/cards_legacy.yaml");
     const ABILITIES: &str = include_str!("../../data/abilities.yaml");
     const DECKS: &str = include_str!("../../data/decks.yaml");
@@ -901,6 +903,8 @@ mod card_set_tests {
 
     fn rules() -> Rules {
         Rules::from_yaml(CARDS, ABILITIES, DECKS)
+            .unwrap()
+            .with_older_set(CardSet::V10, CARDS_V10, ABILITIES, DECKS_V10)
             .unwrap()
             .with_older_set(CardSet::Legacy, CARDS_LEGACY, ABILITIES, DECKS_LEGACY)
             .unwrap()
@@ -936,11 +940,12 @@ mod card_set_tests {
     #[test]
     fn each_card_set_deals_its_own_cards() {
         let rules = rules();
-        assert_eq!(rules.card_set(), CardSet::V10);
+        assert_eq!(rules.card_set(), CardSet::V14);
         let legacy = rules.for_set(CardSet::Legacy);
-        let current = rules.for_set(CardSet::V10);
+        let current = rules.for_set(CardSet::V14);
+        assert_eq!(rules.for_set(CardSet::V10).card_set(), CardSet::V10);
         assert_eq!(legacy.card_set(), CardSet::Legacy);
-        assert_eq!(current.card_set(), CardSet::V10);
+        assert_eq!(current.card_set(), CardSet::V14);
 
         let decks = |yaml| -> [DeckList; 2] {
             gemknight::game::decks_from_yaml(yaml).unwrap().try_into().unwrap()
@@ -968,7 +973,7 @@ mod card_set_tests {
     #[test]
     fn an_unloaded_set_falls_back_to_the_current_one() {
         let rules = Rules::from_yaml(CARDS, ABILITIES, DECKS).unwrap();
-        assert_eq!(rules.for_set(CardSet::Legacy).card_set(), CardSet::V10);
+        assert_eq!(rules.for_set(CardSet::Legacy).card_set(), CardSet::V14);
     }
 
     #[test]
@@ -978,6 +983,6 @@ mod card_set_tests {
         // The fingerprint the last pre-v10 build recorded.
         assert!(CardSet::Legacy.replays_exactly(7_171_639_164_274_991_370, legacy.data_version));
         assert!(CardSet::Legacy.replays_exactly(legacy.data_version, legacy.data_version));
-        assert!(!CardSet::V10.replays_exactly(7_171_639_164_274_991_370, rules.data_version));
+        assert!(!CardSet::V14.replays_exactly(7_171_639_164_274_991_370, rules.data_version));
     }
 }
