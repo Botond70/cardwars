@@ -35,6 +35,8 @@ const ZOOM_MAX: i32 = 200;
 const ZOOM_STEP: i32 = 5;
 /// How long to wait before skipping a phase in which nothing can be done.
 const AUTO_ADVANCE_DELAY: Duration = Duration::from_millis(300);
+/// How long the bot waits before each move, so the player can follow it.
+const BOT_DELAY: Duration = Duration::from_millis(900);
 
 /// HTML drag-and-drop needs `dragover` to be cancelled for `drop` to fire.
 /// Done once at document level so it works regardless of event timing.
@@ -446,6 +448,9 @@ impl Table {
     /// Performs an action for whoever has to act (the defender while an
     /// attack waits for a response).
     fn act(self, action: Action) {
+        if self.bot_to_move() {
+            return;
+        }
         if self.online.peek().is_some() {
             self.submit(Move::Act { action });
             return;
@@ -455,11 +460,20 @@ impl Table {
 
     fn advance(mut self) {
         self.held.set(None);
+        if self.bot_to_move() {
+            return;
+        }
         if self.online.peek().is_some() {
             self.submit(Move::Advance);
             return;
         }
         self.perform_locally(Move::Advance);
+    }
+
+    /// Whether the decision in front of the table is the computer's, so the
+    /// player's clicks must not make it.
+    fn bot_to_move(self) -> bool {
+        self.setup.peek().bot == Some(self.game.peek().acting_player())
     }
 
     /// Hot-seat: applies a move to the local game (the same way `submit`
@@ -521,7 +535,8 @@ impl Table {
 
     /// Hot-seat: don't flash the next player's hand at the previous one.
     fn hide_hand_on_new_turn(mut self, turn_before: u32) {
-        if self.online.peek().is_none() && self.game.peek().turn() != turn_before {
+        let shared_screen = self.online.peek().is_none() && self.setup.peek().bot.is_none();
+        if shared_screen && self.game.peek().turn() != turn_before {
             self.hand_hidden.set(true);
         }
     }
@@ -915,8 +930,13 @@ fn GameScreen(
     let client = use_context::<Client>();
     let mut demo_nav = use_context::<Signal<Option<DemoNav>>>();
     let online = setup.online.clone();
-    // The seat this computer plays online; `None` in hot-seat.
-    let viewer = online.as_ref().map(|online| online.seat);
+    let bot = setup.bot;
+    // The one seat the person at this computer plays, online or against the
+    // bot; `None` in hot-seat.
+    let viewer = online
+        .as_ref()
+        .map(|online| online.seat)
+        .or(bot.map(|seat| 1 - seat));
     let mut zoom = use_signal(|| 100);
     // Restarting or leaving asks once before throwing the game away.
     let mut confirm = use_signal(|| None::<Confirm>);
@@ -1031,6 +1051,32 @@ fn GameScreen(
         }
     });
 
+    // The bot's side of the table: one move at a time, whenever it has a
+    // decision to make.
+    use_effect(move || {
+        let Some(seat) = bot else {
+            return;
+        };
+        let theirs = {
+            let snapshot = game.read();
+            snapshot.winner().is_none() && snapshot.acting_player() == seat
+        };
+        if !theirs {
+            return;
+        }
+        let scheduled_at = table.move_log.peek().len();
+        spawn(async move {
+            sleep(BOT_DELAY).await;
+            if table.move_log.peek().len() != scheduled_at {
+                return;
+            }
+            let mv = gemknight::bot::choose_move(&table.game.peek(), seat);
+            if let Some(mv) = mv {
+                table.perform_locally(mv);
+            }
+        });
+    });
+
     // Hot-seat: once a game ends, record it for both players (logged-in
     // seats only). Online matches are recorded by the server itself.
     let report_client = client.clone();
@@ -1048,6 +1094,10 @@ fn GameScreen(
         }
         reported.set(true);
         let setup = table.setup.peek().clone();
+        if setup.bot.is_some() {
+            report_status.set(Some("Bot game · result not recorded".into()));
+            return;
+        }
         let [Some(first), Some(second)] = setup.tokens.clone() else {
             report_status.set(Some("Guest game · result not recorded".into()));
             return;
@@ -1115,7 +1165,8 @@ fn GameScreen(
     let winner = snapshot.winner().or(forfeit_winner);
     let game_over = winner.is_some();
     let idle = !game_over && !snapshot.has_available_action();
-    let held_now = held();
+    // Nothing stays picked up while the bot is moving.
+    let held_now = held().filter(|_| bot.is_none() || my_move);
     let targets = held_now
         .map(|h| valid_spots(&snapshot, active_player, h))
         .unwrap_or_default();
@@ -1382,7 +1433,7 @@ fn GameScreen(
                                 },
                                 onclick: move |_| {
                                     // Online, leaving loses nothing: the match can be resumed.
-                                    if game_over || viewer.is_some() {
+                                    if game_over || online_match.is_some() {
                                         on_leave.call(leave_summary.clone())
                                     } else {
                                         confirm.set(Some(Confirm::Leave))

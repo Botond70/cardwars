@@ -5,6 +5,11 @@ is the crate version (`Cargo.toml`), and the **card set** is the card data a
 match is dealt with (`src/card_set.rs`). The **ruleset** (`data/rules.yaml`)
 versions the numbers of play. Every match records all three.
 
+## Unreleased
+
+- **Play against a bot**: seat 2 in the hot-seat lobby can be taken by the
+  computer. It looks one move ahead (`src/bot.rs`). Bot games aren't recorded.
+
 ## Game 0.4.0 · card set v28 · rules 2
 
 - **Rules version 2**: players start with 15 supply (was 10), and only a hero

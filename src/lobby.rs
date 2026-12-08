@@ -18,6 +18,8 @@ use crate::online::Client;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Account {
     Guest,
+    /// The computer opponent ([`gemknight::bot`]).
+    Bot,
     User {
         token: String,
         profile: UserProfile,
@@ -60,6 +62,7 @@ impl Seat {
     fn name(&self, seat: usize) -> Option<String> {
         match self.account.as_ref()? {
             Account::Guest => Some(format!("Guest {}", seat + 1)),
+            Account::Bot => Some("Bot".to_string()),
             Account::User { profile, .. } => Some(profile.username.clone()),
         }
     }
@@ -134,6 +137,8 @@ pub struct MatchSetup {
     pub online: Option<OnlineMatch>,
     /// The ruleset version to play under.
     pub rules_version: u32,
+    /// The seat the computer plays, in a game against the bot.
+    pub bot: Option<usize>,
 }
 
 /// This computer's place in an online match.
@@ -170,6 +175,7 @@ impl MatchSetup {
             tokens,
             seed: Some(info.seed),
             rules_version: info.rules_version,
+            bot: None,
             online: Some(OnlineMatch {
                 id: info.id,
                 seat: info.your_seat,
@@ -256,6 +262,9 @@ fn match_setup(seats: &[Seat; 2], presets: &[DeckList]) -> Result<MatchSetup, St
         seed: Some(rand::rng().random()),
         online: None,
         rules_version: Ruleset::newest(&crate::rulesets()).version,
+        bot: seats
+            .iter()
+            .position(|seat| seat.account == Some(Account::Bot)),
     })
 }
 
@@ -281,6 +290,7 @@ pub fn Lobby(
     let ready = match_setup(&current, &presets);
     let both_seated = current.iter().all(|seat| seat.account.is_some());
     let recorded = current.iter().all(|seat| seat.token().is_some());
+    let against_bot = current.iter().any(|seat| seat.account == Some(Account::Bot));
     let online = mode() == LobbyMode::Online;
     let mut mode = mode;
     // Hot-seat only: each seat's deck names a default commander, but the
@@ -344,6 +354,7 @@ pub fn Lobby(
                         presets: presets.clone(),
                         label: format!("SEAT {}", index + 1),
                         allow_guest: true,
+                        allow_bot: index == 1,
                     }
                 }
             }
@@ -386,7 +397,9 @@ pub fn Lobby(
                 }
             }
             div { class: "lobby-start",
-                if both_seated && !recorded {
+                if against_bot {
+                    p { class: "lobby-note", "Games against the bot aren't recorded." }
+                } else if both_seated && !recorded {
                     p { class: "lobby-note", "Guest games aren't recorded. Log in with both seats to save the result." }
                 }
                 button {
@@ -432,6 +445,7 @@ fn SeatPanel(
     presets: Vec<DeckList>,
     label: String,
     allow_guest: bool,
+    #[props(default)] allow_bot: bool,
 ) -> Element {
     let client = use_context::<Client>();
     let mut demo_nav = use_context::<Signal<Option<DemoNav>>>();
@@ -541,6 +555,9 @@ fn SeatPanel(
                             Account::Guest => rsx! {
                                 p { class: "seat-record", "GUEST · NOTHING IS SAVED" }
                             },
+                            Account::Bot => rsx! {
+                                p { class: "seat-record", "COMPUTER OPPONENT" }
+                            },
                         }
                         label { class: "seat-field",
                             span { "DECK" }
@@ -571,7 +588,9 @@ fn SeatPanel(
                                 "MY DECKS"
                             }
                         }
-                        button { class: "seat-button seat-secondary", onclick: leave, "LOG OUT" }
+                        button { class: "seat-button seat-secondary", onclick: leave,
+                            if seat.account == Some(Account::Bot) { "REMOVE BOT" } else { "LOG OUT" }
+                        }
                     }
                 }
                 None => {
@@ -649,6 +668,17 @@ fn SeatPanel(
                                     all[index].deck.get_or_insert(DeckChoice::Preset(index));
                                 },
                                 "PLAY AS GUEST"
+                            }
+                        }
+                        if allow_bot {
+                            button {
+                                class: "seat-button seat-secondary",
+                                onclick: move |_| {
+                                    let mut all = seats.write();
+                                    all[index].account = Some(Account::Bot);
+                                    all[index].deck.get_or_insert(DeckChoice::Preset(index));
+                                },
+                                "PLAY AGAINST THE BOT"
                             }
                         }
                     }
