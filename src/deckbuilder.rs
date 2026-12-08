@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use dioxus::prelude::*;
+use gemknight::ruleset::Ruleset;
 use gemknight::game::{
     CardCatalog, CardId, DeckList, HeroDefinition, HeroId, MixedCard, MixedCardKind,
     catalog_from_yaml, deck_limit_violations,
@@ -89,21 +90,36 @@ impl Draft {
     /// stores a default: the starred hero if there is one, otherwise the
     /// first hero in the deck. Shape problems (including an empty hero deck)
     /// are left for [`validate_deck_shape`] to describe.
-    fn to_deck_list(&self) -> DeckList {
+    fn to_deck_list(&self, catalog: &CardCatalog) -> DeckList {
         DeckList {
             name: self.name.trim().to_string(),
-            commander: self.default_commander().unwrap_or_default(),
+            // Without an eligible hero the deck still saves; it just can't
+            // start a match until one is added.
+            commander: self
+                .default_commander(catalog)
+                .or_else(|| self.hero_ids.first().copied())
+                .unwrap_or_default(),
             hero_ids: self.hero_ids.clone(),
             special_hero_ids: self.special_hero_ids.clone(),
             card_ids: self.card_ids(),
         }
     }
 
-    fn default_commander(&self) -> Option<HeroId> {
+    fn default_commander(&self, catalog: &CardCatalog) -> Option<HeroId> {
+        let eligible = |id: &HeroId| self.hero_ids.contains(id) && may_command(catalog, *id);
         self.commander
-            .filter(|id| self.hero_ids.contains(id))
-            .or_else(|| self.hero_ids.first().copied())
+            .filter(eligible)
+            .or_else(|| self.hero_ids.iter().copied().find(eligible))
     }
+}
+
+/// Whether the newest rules let this hero be commander.
+fn may_command(catalog: &CardCatalog, id: HeroId) -> bool {
+    let rules = Ruleset::newest(&crate::rulesets());
+    catalog
+        .heroes
+        .iter()
+        .any(|hero| hero.id == id && rules.can_command(&hero.rank))
 }
 
 /// What a click in the catalog grids/list selected.
@@ -161,10 +177,11 @@ pub fn DeckbuilderScreen(token: String, on_close: EventHandler<()>) -> Element {
     });
 
     let save = {
+        let catalog = catalog.clone();
         let client = client.clone();
         let token = token.clone();
         move |_: ()| {
-            let Some(deck) = draft.peek().as_ref().map(Draft::to_deck_list) else {
+            let Some(deck) = draft.peek().as_ref().map(|draft| draft.to_deck_list(&catalog)) else {
                 return;
             };
             if let Err(problem) = validate_deck_shape(&deck) {
@@ -357,13 +374,20 @@ fn DeckEditor(
     };
     let adjust_card = {
         let draft = draft.clone();
+        let allowed: HashMap<CardId, u32> = catalog
+            .mixed_cards
+            .iter()
+            .map(|card| (card.id, STANDARD_CARD_LIMIT.saturating_sub(card.limit)))
+            .collect();
         move |id: CardId, delta: i32| {
             let mut next = draft.clone();
             let total = next.card_total();
             let count = next.card_counts.entry(id).or_insert(0);
             if delta < 0 {
                 *count = count.saturating_sub(1);
-            } else if total < MIXED_DECK_SIZE as u32 {
+            } else if total < MIXED_DECK_SIZE as u32
+                && *count < allowed.get(&id).copied().unwrap_or(STANDARD_CARD_LIMIT)
+            {
                 *count += 1;
             }
             if *count == 0 {
@@ -403,7 +427,7 @@ fn DeckEditor(
     // filter, faded, so they can still be seen and removed.
     let hero_listed = |hero: &HeroDefinition, selected: bool| selected || shows_archetype(hero);
     let commander_name = draft
-        .default_commander()
+        .default_commander(&catalog)
         .and_then(|id| catalog.heroes.iter().find(|hero| hero.id == id))
         .map(|hero| hero.name.clone());
     let probe = DeckList {
@@ -451,7 +475,7 @@ fn DeckEditor(
                 rsx! {
                     HeroPreview {
                         hero,
-                        is_commander: draft.default_commander() == Some(id),
+                        is_commander: draft.default_commander(&catalog) == Some(id),
                         on_close: move |_| overlay.set(None),
                     }
                 }
@@ -554,7 +578,7 @@ fn DeckEditor(
                         let id = hero.id;
                         let selected = draft.hero_ids.contains(&hero.id);
                         let off_archetype = !shows_archetype(&hero);
-                        let is_commander = draft.default_commander() == Some(hero.id);
+                        let is_commander = draft.default_commander(&catalog) == Some(hero.id);
                         rsx! {
                             HeroTile {
                                 key: "{hero.id}",
@@ -563,7 +587,7 @@ fn DeckEditor(
                                 off_archetype,
                                 is_commander,
                                 disabled: !selected && draft.hero_ids.len() >= HERO_DECK_MAX,
-                                show_star: true,
+                                show_star: may_command(&catalog, id),
                                 onclick: move |_| overlay.set(Some(Overlay::Menu(Selection::Hero(id)))),
                                 onstar: set_commander.clone(),
                             }
@@ -797,7 +821,7 @@ fn CardCountRow(
                 span { class: "deck-card-count", "{count}" }
                 button {
                     class: "seat-button seat-secondary stepper-button",
-                    disabled: at_cap,
+                    disabled: at_cap || count >= allowed,
                     onclick: move |_| on_inc.call(id),
                     "+"
                 }
@@ -838,7 +862,7 @@ fn SelectionMenu(
                         if let Some(hero) = catalog.heroes.iter().find(|hero| hero.id == id).cloned() {
                             {
                                 let selected = draft.hero_ids.contains(&id);
-                                let is_commander = draft.default_commander() == Some(id);
+                                let is_commander = draft.default_commander(&catalog) == Some(id);
                                 rsx! {
                                     h3 { "{hero.name}" }
                                     div { class: "selection-menu-actions",
@@ -855,7 +879,8 @@ fn SelectionMenu(
                                         if selected {
                                             button {
                                                 class: "seat-button seat-secondary",
-                                                disabled: is_commander,
+                                                disabled: is_commander || !may_command(&catalog, id),
+                                                title: "A commander needs Elsőtiszt rank or higher",
                                                 onclick: move |_| {
                                                     on_set_commander.call(id);
                                                     on_close.call(());
@@ -910,7 +935,8 @@ fn SelectionMenu(
                         if let Some(card) = catalog.mixed_cards.iter().find(|card| card.id == id).cloned() {
                             {
                                 let count = draft.card_counts.get(&id).copied().unwrap_or(0);
-                                let at_cap = draft.card_total() >= MIXED_DECK_SIZE as u32;
+                                let at_cap = draft.card_total() >= MIXED_DECK_SIZE as u32
+                                    || count >= STANDARD_CARD_LIMIT.saturating_sub(card.limit);
                                 rsx! {
                                     h3 { "{card.name}" }
                                     div { class: "selection-menu-actions",

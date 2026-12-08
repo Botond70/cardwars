@@ -235,6 +235,18 @@ impl Rules {
             .map_err(|error| self.retired_card_problem(deck).unwrap_or(error))
     }
 
+    /// Refuses a commander the ruleset doesn't allow, before a room opens.
+    pub(crate) fn check_commander(&self, deck: &DeckList, ruleset: Ruleset) -> Result<(), String> {
+        let catalog = catalog_from_yaml(&self.files.cards).map_err(|error| error.to_string())?;
+        match catalog.heroes.iter().find(|hero| hero.id == deck.commander) {
+            Some(hero) if !ruleset.can_command(&hero.rank) => Err(format!(
+                "{} can't be commander: it takes Elsőtiszt rank or higher.",
+                hero.name
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Names the cards in `deck` that an older set had and this one dropped.
     fn retired_card_problem(&self, deck: &DeckList) -> Option<String> {
         let catalog = |rules: &Rules| catalog_from_yaml(&rules.files.cards).ok();
@@ -1078,7 +1090,7 @@ mod card_set_tests {
         publish_rulesets(&conn, rules).unwrap();
         // A published version never changes.
         let stored = publish_rulesets(&conn, &rules.replace("max_hand_size: 7", "max_hand_size: 9")).unwrap();
-        assert_eq!(Ruleset::parse_all(&stored).unwrap(), [Ruleset::V1]);
+        assert_eq!(Ruleset::parse_all(&stored).unwrap(), Ruleset::parse_all(rules).unwrap());
     }
 
     #[test]

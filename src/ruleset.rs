@@ -25,7 +25,20 @@ pub struct Ruleset {
     /// Turns a player may leave the frontline empty before the commander
     /// has to come out.
     pub commander_grace_turns: u32,
+    /// Only a hero of an officer rank ([`OFFICER_RANKS`]) may be commander.
+    /// (Since version 2.)
+    #[serde(default)]
+    pub officer_commander: bool,
 }
+
+/// Elsőtiszt (first officer) and every rank above it.
+pub const OFFICER_RANKS: [&str; 5] = [
+    "Elsőtiszt",
+    "Alparancsnok",
+    "Lovagparancsnok",
+    "Parancsnok",
+    "Legenda",
+];
 
 impl Ruleset {
     /// The rules every match was played under before rules were versioned.
@@ -37,7 +50,13 @@ impl Ruleset {
         max_hand_size: 7,
         hero_draw_cost: 3,
         commander_grace_turns: 2,
+        officer_commander: false,
     };
+
+    /// Whether a hero of this rank may be the commander.
+    pub fn can_command(&self, rank: &str) -> bool {
+        !self.officer_commander || OFFICER_RANKS.contains(&rank)
+    }
 
     /// Reads a rules file: a list of versions.
     pub fn parse_all(yaml: &str) -> Result<Vec<Self>, String> {
@@ -76,6 +95,11 @@ mod tests {
         let all = Ruleset::parse_all(include_str!("../data/rules.yaml")).unwrap();
         assert_eq!(Ruleset::find(&all, 1), Ruleset::V1);
         assert_eq!(Ruleset::find(&all, 0), Ruleset::V1);
+        let newest = Ruleset::newest(&all);
+        assert_eq!((newest.version, newest.starting_supply), (2, 15));
+        assert!(newest.can_command("Elsőtiszt") && newest.can_command("Parancsnok"));
+        assert!(!newest.can_command("Elsőosztály") && !newest.can_command(""));
+        assert!(Ruleset::V1.can_command(""));
     }
 
     #[test]

@@ -197,16 +197,36 @@ fn hero_name(heroes: &[HeroDefinition], id: HeroId) -> String {
         .unwrap_or_else(|| format!("#{id}"))
 }
 
-/// Overrides a deck's default commander with the player's own pick, if it
-/// names one of the deck's heroes. Shared by the hot-seat and online
+/// The deck's heroes the newest rules allow as commander.
+fn commander_candidates(deck: &DeckList, heroes: &[HeroDefinition]) -> Vec<HeroId> {
+    let rules = Ruleset::newest(&crate::rulesets());
+    deck.hero_ids
+        .iter()
+        .copied()
+        .filter(|&id| {
+            heroes
+                .iter()
+                .any(|hero| hero.id == id && rules.can_command(&hero.rank))
+        })
+        .collect()
+}
+
+/// The player's pick if it may command, else the deck's default, else the
+/// first hero that may.
+fn commander_of(deck: &DeckList, pick: Option<HeroId>, heroes: &[HeroDefinition]) -> HeroId {
+    let candidates = commander_candidates(deck, heroes);
+    pick.into_iter()
+        .chain([deck.commander])
+        .find(|id| candidates.contains(id))
+        .or_else(|| candidates.first().copied())
+        .unwrap_or(deck.commander)
+}
+
+/// Settles the deck's commander for this match. Shared by the hot-seat and online
 /// lobbies, so a commander is always chosen the same way: at match start,
 /// never a requirement of the deckbuilder.
-fn with_commander(mut deck: DeckList, pick: Option<HeroId>) -> DeckList {
-    if let Some(id) = pick
-        && deck.hero_ids.contains(&id)
-    {
-        deck.commander = id;
-    }
+fn with_commander(mut deck: DeckList, pick: Option<HeroId>, heroes: &[HeroDefinition]) -> DeckList {
+    deck.commander = commander_of(&deck, pick, heroes);
     deck
 }
 
@@ -268,9 +288,10 @@ pub fn Lobby(
     let mut commander_picks = use_signal(|| [None::<HeroId>; 2]);
     let with_commander_picks = {
         let commander_picks = commander_picks();
+        let heroes = heroes.clone();
         move |mut setup: MatchSetup| {
             for (index, deck) in setup.decks.iter_mut().enumerate() {
-                *deck = with_commander(deck.clone(), commander_picks[index]);
+                *deck = with_commander(deck.clone(), commander_picks[index], &heroes);
             }
             setup
         }
@@ -335,9 +356,8 @@ pub fn Lobby(
                                 .filter(|deck| !deck.hero_ids.is_empty());
                             match deck {
                                 Some(deck) => {
-                                    let picked = commander_picks()[index]
-                                        .filter(|id| deck.hero_ids.contains(id))
-                                        .unwrap_or(deck.commander);
+                                    let picked = commander_of(&deck, commander_picks()[index], &heroes);
+                                    let candidates = commander_candidates(&deck, &heroes);
                                     rsx! {
                                         label { class: "seat-field lobby-commander-field", key: "{index}",
                                             span { "SEAT {index + 1} COMMANDER" }
@@ -347,7 +367,7 @@ pub fn Lobby(
                                                         commander_picks.write()[index] = Some(id);
                                                     }
                                                 },
-                                                for hero_id in deck.hero_ids.clone() {
+                                                for hero_id in candidates {
                                                     option {
                                                         key: "{hero_id}",
                                                         value: "{hero_id}",
@@ -741,11 +761,12 @@ fn OnlineLobby(
         let client = client.clone();
         let token = token.clone();
         let deck = deck.clone();
+        let heroes = heroes.clone();
         move |_| {
             let (Some(token), Some(deck)) = (token.clone(), deck.clone()) else {
                 return;
             };
-            let deck = with_commander(deck, commander_pick());
+            let deck = with_commander(deck, commander_pick(), &heroes);
             let client = client.clone();
             busy.set(true);
             error.set(None);
@@ -775,9 +796,8 @@ fn OnlineLobby(
                         let ready_deck = deck.clone().filter(|deck| !deck.hero_ids.is_empty());
                         match ready_deck {
                             Some(deck) => {
-                                let picked = commander_pick()
-                                    .filter(|id| deck.hero_ids.contains(id))
-                                    .unwrap_or(deck.commander);
+                                let picked = commander_of(&deck, commander_pick(), &heroes);
+                                let candidates = commander_candidates(&deck, &heroes);
                                 rsx! {
                                     label { class: "seat-field lobby-commander-field",
                                         span { "YOUR COMMANDER" }
@@ -787,7 +807,7 @@ fn OnlineLobby(
                                                     commander_pick.set(Some(id));
                                                 }
                                             },
-                                            for hero_id in deck.hero_ids.clone() {
+                                            for hero_id in candidates {
                                                 option {
                                                     key: "{hero_id}",
                                                     value: "{hero_id}",
@@ -868,9 +888,10 @@ fn OnlineLobby(
                                     let client = client.clone();
                                     let token = token.clone();
                                     let deck = deck.clone();
+                                    let heroes = heroes.clone();
                                     move |_| {
                                         let Some(deck) = deck.clone() else { return };
-                                        let deck = with_commander(deck, commander_pick());
+                                        let deck = with_commander(deck, commander_pick(), &heroes);
                                         let client = client.clone();
                                         let token = token.clone();
                                         let id = room.id;

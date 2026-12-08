@@ -1445,6 +1445,15 @@ impl Game {
 
     pub fn new(setups: [PlayerSetup; 2], config: GameConfig) -> Result<Self, GameError> {
         let [first_setup, second_setup] = setups;
+        for setup in [&first_setup, &second_setup] {
+            let commander = setup.heroes.iter().find(|hero| hero.id == setup.commander);
+            if let Some(hero) = commander.filter(|hero| !config.rules.can_command(&hero.rank)) {
+                return Err(GameError::InvalidSetup(format!(
+                    "{} can't be commander: it takes Elsőtiszt rank or higher",
+                    hero.name
+                )));
+            }
+        }
         let mut rng = match config.seed {
             Some(seed) => StdRng::seed_from_u64(seed),
             None => StdRng::from_rng(&mut rand::rng()),

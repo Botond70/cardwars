@@ -319,6 +319,7 @@ pub(crate) async fn create(
     state
         .rules
         .validate_for_play(&body.deck)
+        .and_then(|()| state.rules.check_commander(&body.deck, state.rules.ruleset()))
         .map_err(ApiError::bad_request)?;
     let conn = state.db();
     let waiting: i64 = conn.query_row(

@@ -7,3 +7,13 @@
   max_hand_size: 7
   hero_draw_cost: 3
   commander_grace_turns: 2
+
+# 15 starting supply, and only Elsőtiszt rank or higher may be commander.
+- version: 2
+  starting_supply: 15
+  starting_hand_size: 4
+  starting_hero_hand: 3
+  max_hand_size: 7
+  hero_draw_cost: 3
+  commander_grace_turns: 2
+  officer_commander: true

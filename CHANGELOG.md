@@ -5,8 +5,12 @@ is the crate version (`Cargo.toml`), and the **card set** is the card data a
 match is dealt with (`src/card_set.rs`). The **ruleset** (`data/rules.yaml`)
 versions the numbers of play. Every match records all three.
 
-## Game 0.4.0 · card set v28 · rules 1
+## Game 0.4.0 · card set v28 · rules 2
 
+- **Rules version 2**: players start with 15 supply (was 10), and only a hero
+  of Elsőtiszt rank or higher can be commander. Matches played under
+  version 1 replay as before.
+- The deck builder no longer lets a card go past its copy limit.
 - New card set **v28**, from `GemKnight_kartyak_no_archetype_v28.xlsx`:
   heroes Luna and Lana Smaragon, Paul Cryolite, Lydia Chrysabel and
   Kereskedő; equipment Velora, Silen and Smaragd páncél; Latin names for

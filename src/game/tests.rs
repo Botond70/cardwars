@@ -2344,3 +2344,21 @@ fn random_arbmortus_games_run_cleanly() {
         }
     }
 }
+
+#[test]
+fn version_two_rules_start_richer_and_want_an_officer_in_command() {
+    let all = crate::ruleset::Ruleset::parse_all(include_str!("../../data/rules.yaml")).unwrap();
+    let config = GameConfig::with_rules(crate::ruleset::Ruleset::find(&all, 2), Some(1));
+    let decks: [DeckList; 2] = decks_from_yaml(include_str!("../../data/decks.yaml"))
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(config.starting_supply, 15);
+    assert!(Game::from_decks(V28, decks.clone(), config).is_ok());
+    let mut private = decks;
+    // Kano Obshole is only Másodosztály.
+    private[0].commander = 2;
+    let error = Game::from_decks(V28, private.clone(), config).unwrap_err();
+    assert!(format!("{error:?}").contains("can't be commander"));
+    assert!(Game::from_decks(V28, private, GameConfig::default()).is_ok());
+}
