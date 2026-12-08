@@ -181,7 +181,8 @@ fn side(game: &Game, player: PlayerId) -> f32 {
     total += cards.min(game.rules().max_hand_size) as f32 * 1.5;
     total += game.hero_hand(player).unwrap_or_default().len() as f32 * 3.0;
     total += game.supply(player).unwrap_or_default().min(20) as f32 * 0.4;
-    total -= game.purgatory(player).unwrap_or_default().len() as f32 * 6.0;
+    // Dear enough that stacking heroes into one by sacrifice rarely pays.
+    total -= game.purgatory(player).unwrap_or_default().len() as f32 * 22.0;
     total -= supply_shortfall(game, player) * 3.0;
     total
 }
