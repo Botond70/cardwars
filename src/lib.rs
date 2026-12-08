@@ -2,9 +2,11 @@ use rand::seq::SliceRandom;
 
 pub mod ability_text;
 pub mod card_set;
+pub mod card_script;
 pub mod game;
 pub mod hero_abilities;
 pub mod portraits;
+pub mod ruleset;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Suit {

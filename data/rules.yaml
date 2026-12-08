@@ -1,0 +1,9 @@
+# Game rules by version (see src/ruleset.rs). Never edit a published version:
+# add a new one, and new matches are played under it.
+- version: 1
+  starting_supply: 10
+  starting_hand_size: 4
+  starting_hero_hand: 3
+  max_hand_size: 7
+  hero_draw_cost: 3
+  commander_grace_turns: 2

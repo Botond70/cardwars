@@ -8,10 +8,12 @@ use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use gemknight::game::{
     AbilityEffect, Action, AttackView, CardId, DeckList, DrawSource, Game, GameConfig, GameError,
-    HERO_DRAW_COST, HeroDefinition, HeroFlags, HeroId, HeroStatus, HeroTrait, ItemEffect,
-    MAX_HAND_SIZE, MixedCard, MixedCardKind, Phase, PlayerId, Role, TauntDirection, ZONE_CAPACITY,
+    HeroDefinition, HeroFlags, HeroId, HeroStatus, HeroTrait, ItemEffect,
+    MixedCard, MixedCardKind, Phase, PlayerId, Role, TauntDirection, ZONE_CAPACITY,
 };
 use gemknight::card_set::{CardSet, GAME_VERSION};
+use gemknight::card_set::retired_cards;
+use gemknight::ruleset::Ruleset;
 use gemknight::game::{Move, catalog_from_yaml, deck_limit_violations, decks_from_yaml};
 use gemknight::hero_abilities::Trigger;
 use gemknight::portraits::portrait_uri;
@@ -105,6 +107,8 @@ enum Held {
     /// A two-target item ([`ItemEffect::Duel`]) with its first (own) target
     /// chosen; waiting for the second (enemy) target.
     ItemSecondTarget { card: CardId, first: HeroId },
+    /// A hero's once-a-turn power, waiting for an enemy target.
+    HeroPower { hero: HeroId },
 }
 
 /// A place something can be dropped on.
@@ -171,6 +175,9 @@ fn resolve(game: &Game, player: PlayerId, held: Held, spot: Spot) -> Option<Step
         }
         (Held::Hero(attacker), Spot::Enemy(target)) => {
             Step::Do(Action::Attack { attacker, target })
+        }
+        (Held::HeroPower { hero }, Spot::Enemy(target)) => {
+            Step::Do(Action::HeroPower { hero, target })
         }
         (Held::HeroAbility { hero, ability }, Spot::Own(target) | Spot::Enemy(target)) => {
             Step::Do(Action::UseHeroAbility {
@@ -690,9 +697,35 @@ impl Table {
 // ---------------------------------------------------------------------------
 
 /// Root: the lobby until a match is ready, then the table.
+/// Fetches the server's card sets and rules before showing anything, so
+/// this table deals what the server does. Without a server the copies built
+/// into the app are used.
 #[component]
 fn App() -> Element {
     let client = use_context_provider(Client::from_env);
+    let mut synced = use_signal(|| false);
+    use_future(move || {
+        let client = client.clone();
+        async move {
+            if let Ok(data) = client.game_data().await {
+                apply_game_data(data);
+            }
+            synced.set(true);
+        }
+    });
+    rsx! {
+        if synced() {
+            MainApp {}
+        } else {
+            style { {CSS} }
+            p { class: "lobby-note", "Loading cards…" }
+        }
+    }
+}
+
+#[component]
+fn MainApp() -> Element {
+    let client = use_context::<Client>();
     let mut demo_nav = use_context_provider(|| Signal::new(None::<DemoNav>));
     let mut deck_nav = use_context_provider(|| Signal::new(None::<String>));
     let presets = use_hook(|| {
@@ -1030,6 +1063,7 @@ fn GameScreen(
             data_version: local_data_version(),
             card_set: CardSet::CURRENT.id().to_string(),
             game_version: GAME_VERSION.to_string(),
+            rules_version: setup.rules_version,
         };
         let client = report_client.clone();
         report_status.set(Some("Saving result…".into()));
@@ -1194,6 +1228,7 @@ fn GameScreen(
         _ => format!("{} · OPPONENT", names.of(top)),
     };
     let online_match = online.clone();
+    let hero_draw_cost = table.game.read().rules().hero_draw_cost;
 
     rsx! {
         main {
@@ -1238,7 +1273,7 @@ fn GameScreen(
                                 class: "advance-button",
                                 title: "Draw from the hero deck instead",
                                 onclick: move |_| table.act(Action::EndTurn { draw: DrawSource::Hero }),
-                                "END TURN · DRAW HERO ({HERO_DRAW_COST} SUP) ›"
+                                "END TURN · DRAW HERO ({hero_draw_cost} SUP) ›"
                             }
                         }
                     } else {
@@ -1559,20 +1594,83 @@ fn format_timestamp(secs: i64) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
 }
 
+/// Data files as the server holds them, by file name; see
+/// [`apply_game_data`].
+static SERVER_DATA: std::sync::RwLock<Vec<(String, String)>> = std::sync::RwLock::new(Vec::new());
+
+/// Plays with the server's card sets and rules from now on. A set this build
+/// doesn't know or can't read is left on the bundled copy.
+fn apply_game_data(data: gemknight_api::GameData) {
+    let mut files = Vec::new();
+    for entry in data.card_sets {
+        let set = CardSet::from_id(&entry.id);
+        if set.id() != entry.id || catalog_from_yaml(&entry.cards).is_err() {
+            continue;
+        }
+        files.push((set.cards_file().to_string(), entry.cards));
+        files.push((set.decks_file().to_string(), entry.decks));
+        if set == CardSet::CURRENT {
+            files.push((set.abilities_file().to_string(), entry.abilities));
+        }
+    }
+    if Ruleset::parse_all(&data.rules).is_ok() {
+        files.push(("rules.yaml".to_string(), data.rules));
+    }
+    if let Ok(mut stored) = SERVER_DATA.write() {
+        *stored = files;
+    }
+}
+
+/// A data file: the server's copy if it sent one, else this build's.
+fn read_data(file: &str) -> String {
+    let server = SERVER_DATA.read().ok().and_then(|files| {
+        files
+            .iter()
+            .find(|(name, _)| name == file)
+            .map(|(_, content)| content.clone())
+    });
+    server.unwrap_or_else(|| bundled_data(file))
+}
+
+/// Every ruleset version known to this table.
+fn rulesets() -> Vec<Ruleset> {
+    Ruleset::parse_all(&read_data("rules.yaml")).unwrap_or_default()
+}
+
+/// Why `deck` can't be dealt with today's cards, if it holds retired ones.
+fn retired_card_problem(deck: &DeckList) -> Option<String> {
+    let catalog = |set: CardSet| catalog_from_yaml(&read_data(set.cards_file())).ok();
+    let older: Vec<_> = CardSet::ALL.into_iter().rev().filter_map(catalog).collect();
+    let names: Vec<String> = retired_cards(deck, &catalog(CardSet::CURRENT)?, &older)
+        .into_iter()
+        .map(|(name, count)| format!("{name} ×{count}"))
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "{}: {} no longer in the game. Open the deck in the deck builder and replace them.",
+            deck.name,
+            names.join(", ")
+        )
+    })
+}
+
 /// Desktop reads the repository's `data/` at run time, so YAML edits apply
 /// without a rebuild.
 #[cfg(feature = "desktop")]
-fn read_data(file: &str) -> String {
+fn bundled_data(file: &str) -> String {
     let path = format!("{}/data/{file}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("could not read {path}: {error}"))
 }
 
 /// The browser has no file system, so the web build compiles `data/` in.
 #[cfg(feature = "web")]
-fn read_data(file: &str) -> String {
+fn bundled_data(file: &str) -> String {
     match file {
         "cards.yaml" => include_str!("../data/cards.yaml"),
         "decks.yaml" => include_str!("../data/decks.yaml"),
+        "cards_v14.yaml" => include_str!("../data/cards_v14.yaml"),
+        "decks_v14.yaml" => include_str!("../data/decks_v14.yaml"),
+        "rules.yaml" => include_str!("../data/rules.yaml"),
         "cards_v10.yaml" => include_str!("../data/cards_v10.yaml"),
         "decks_v10.yaml" => include_str!("../data/decks_v10.yaml"),
         "cards_legacy.yaml" => include_str!("../data/cards_legacy.yaml"),
@@ -1593,10 +1691,13 @@ async fn sleep(duration: Duration) {
 
 /// Deals a game for the chosen decks, or says why the decks don't work.
 fn new_game(setup: &MatchSetup) -> Result<Game, String> {
-    let config = GameConfig {
-        seed: setup.seed,
-        ..GameConfig::default()
-    };
+    if let Some(problem) = setup.decks.iter().find_map(retired_card_problem) {
+        return Err(problem);
+    }
+    let config = GameConfig::with_rules(
+        Ruleset::find(&rulesets(), setup.rules_version),
+        setup.seed,
+    );
     let set = CardSet::CURRENT;
     let mut game = Game::from_decks(&read_data(set.cards_file()), setup.decks.clone(), config)
         .map_err(|error| format!("Those decks can't be played: {error}"))?;
@@ -1825,10 +1926,10 @@ fn DemoPlayer(update: MatchUpdate<Move>, on_back: EventHandler<()>) -> Element {
     // silently drifting away from what was actually played.
     let mut diverged_at = None;
     let game = {
-        let config = GameConfig {
-            seed: Some(seed),
-            ..GameConfig::default()
-        };
+        let config = GameConfig::with_rules(
+            Ruleset::find(&rulesets(), info.rules_version),
+            Some(seed),
+        );
         let mut game = Game::from_decks(&read_data(card_set.cards_file()), [decks.0.clone(), decks.1.clone()], config)
             .expect("a stored demo's decks should still build");
         let _ = game.load_hero_abilities_str(&read_data(card_set.abilities_file()));
@@ -2220,6 +2321,9 @@ struct HeroView {
     /// catalog id and name; `None` if the hero lacks the trait, `Some([])`
     /// if it's already used this turn or none remain.
     search_equipment: Option<Vec<(CardId, String)>>,
+    /// The once-a-turn power's button label, and whether it can be used;
+    /// `None` if the hero has none.
+    power: Option<(&'static str, bool)>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -2499,6 +2603,14 @@ fn hero_view(game: &Game, player: PlayerId, hero: HeroId, ctx: &ViewCtx) -> Opti
         under_attack: defending && ctx.pending.is_some_and(|attack| attack.target == hero),
         taunt_ready: defending && ctx.taunters.contains(&hero),
         search_equipment,
+        power: definition.traits.iter().find_map(|t| {
+            let label = match t {
+                HeroTrait::DisableEnemyPerTurn => "❄ HOLD ENEMY",
+                HeroTrait::DownEnemyPerTurn => "⤓ DOWN ENEMY",
+                _ => return None,
+            };
+            Some((label, role.is_some() && game.can_use_hero_power(player, hero)))
+        }),
         definition,
     })
 }
@@ -2857,6 +2969,7 @@ fn Dock(
     let hero_count = hero_hand.len();
     let card_count = hand.len();
     let hero_total = hero_hand.len();
+    let max_hand_size = table.game.read().rules().max_hand_size;
 
     if hidden {
         return rsx! {
@@ -2893,8 +3006,8 @@ fn Dock(
                 span { class: "fan-label",
                     "HAND {card_count}"
                     if playable > 0 { span { class: "fan-badge", "{playable} PLAYABLE" } }
-                    if card_count > MAX_HAND_SIZE {
-                        span { class: "fan-badge fan-badge-warning", "DISCARD TO {MAX_HAND_SIZE}" }
+                    if card_count > max_hand_size {
+                        span { class: "fan-badge fan-badge-warning", "DISCARD TO {max_hand_size}" }
                     }
                 }
                 if hand.is_empty() {
@@ -3047,6 +3160,7 @@ fn HeroCard(hero: HeroView, active: bool, held: Option<Held>, targets: Vec<Spot>
     let is_held = held == Some(Held::Hero(id))
         || matches!(held, Some(Held::Card { source: Some(source), .. }) if source == id)
         || matches!(held, Some(Held::HeroAbility { hero, .. }) if hero == id)
+        || matches!(held, Some(Held::HeroPower { hero }) if hero == id)
         || matches!(held, Some(Held::RoleChange { hero, .. }) if hero == id);
     let owner = hero.owner;
     let abilities_open = *table.open_abilities.read() == Some((owner, id));
@@ -3212,7 +3326,7 @@ fn HeroCard(hero: HeroView, active: bool, held: Option<Held>, targets: Vec<Spot>
                     }
                 }
             }
-            if active && (hero.can_attack || !hero.role_options.is_empty() || hero.search_equipment.is_some()) {
+            if active && (hero.can_attack || !hero.role_options.is_empty() || hero.search_equipment.is_some() || hero.power.is_some()) {
                 div { class: "hero-actions",
                     if hero.can_attack {
                         button {
@@ -3222,6 +3336,18 @@ fn HeroCard(hero: HeroView, active: bool, held: Option<Held>, targets: Vec<Spot>
                                 table.toggle(Held::Hero(id));
                             },
                             "⚔ ATTACK"
+                        }
+                    }
+                    if let Some((label, ready)) = hero.power {
+                        button {
+                            class: "chip-button search-equipment-button",
+                            disabled: !ready,
+                            title: "Once per turn: choose an enemy hero",
+                            onclick: move |event| {
+                                event.stop_propagation();
+                                table.toggle(Held::HeroPower { hero: id });
+                            },
+                            "{label}"
                         }
                     }
                     if let Some(candidates) = hero.search_equipment.clone() {
@@ -3751,8 +3877,19 @@ fn card_effect_text(kind: &MixedCardKind, hero_name: impl Fn(HeroId) -> Option<S
                 all_targets,
                 purge,
                 discard_equipment,
+                per_ally,
+                weaken,
             } => {
                 let mut text = format!("Combat: attack with +{power}");
+                if let Some(scaling) = per_ally {
+                    text.push_str(&format!(
+                        ", +{} per other active {} ally (max +{})",
+                        scaling.amount, scaling.race, scaling.max
+                    ));
+                }
+                if *weaken > 0 {
+                    text.push_str(&format!("; the target loses {weaken} DEF"));
+                }
                 if *all_targets {
                     text.push_str(", hitting every enemy hero");
                 } else if *extra_targets > 0 {
@@ -3814,6 +3951,12 @@ fn card_effect_text(kind: &MixedCardKind, hero_name: impl Fn(HeroId) -> Option<S
                 "Sacrifice {count} other active {race} hero(es) from the frontline to the \
                  Purgatórium; this hero permanently gains their combined ATK and DEF."
             ),
+            AbilityEffect::Fortify { defense } => {
+                format!("Reaction: the attacked hero gets {defense:+} DEF this turn.")
+            }
+            AbilityEffect::ShieldHeart => {
+                "Reaction: the attacked amber heart can't be attacked this turn.".into()
+            }
             AbilityEffect::Manual => "Not automated: resolve the card text by hand.".into(),
         },
         MixedCardKind::Item { effect, .. } => match effect {
@@ -3900,6 +4043,38 @@ fn trait_text(t: &HeroTrait) -> String {
         HeroTrait::SearchEquipmentPerTurn => {
             "Once per turn, fetch a chosen equipment card from the mixed deck into your hand.".into()
         }
+        HeroTrait::DefenseVsNormal { amount } => format!("{amount:+} DEF against normal attacks."),
+        HeroTrait::DefenseVsAbility { amount } => format!("{amount:+} DEF against ability attacks."),
+        HeroTrait::WinsTies => "When its attack ties, only the target goes down.".into(),
+        HeroTrait::WeakenTarget { defense } => {
+            format!("Its target loses {defense} DEF until your next turn.")
+        }
+        HeroTrait::FirstStrike { attack } => {
+            format!("{attack:+} ATK on its first normal attack after entering play or reviving.")
+        }
+        HeroTrait::ReviveDefense { amount } => {
+            format!("{amount:+} DEF after reviving, until your next turn.")
+        }
+        HeroTrait::ReviveGrowth { attack, defense, times } => {
+            format!("{attack:+} ATK / {defense:+} DEF per revival, up to {times} times.")
+        }
+        HeroTrait::OthersDefenseAura { race, amount } => {
+            format!("Your other {race} heroes get {amount:+} DEF.")
+        }
+        HeroTrait::PerOtherRaceAttack { race, amount, max } => {
+            format!("{amount:+} ATK per other active {race} ally, up to {max:+}.")
+        }
+        HeroTrait::HeartOnFirstDeath { .. } => {
+            "The first time it falls, its amber heart brings it back.".into()
+        }
+        HeroTrait::AmberHeart { .. } => "If this heart is destroyed, its hero dies.".into(),
+        HeroTrait::DisableEnemyPerTurn => {
+            "Once per turn: an enemy hero can't attack on their next turn.".into()
+        }
+        HeroTrait::DownEnemyPerTurn => "Once per turn: down an enemy hero until the turn ends.".into(),
+        HeroTrait::EvolvesAtTurnEnd { .. } => {
+            "At the end of your turn, turns into its next form.".into()
+        }
     }
 }
 
@@ -3942,6 +4117,7 @@ fn held_hint(game: &Game, player: PlayerId, held: Held) -> String {
                 .into()
         }
         Held::SearchHero { .. } => "Searching the hero deck — pick a hero:".into(),
+        Held::HeroPower { hero } => format!("{} — choose an enemy hero.", hero_name(hero)),
         Held::RoleChange { hero, role } => format!(
             "Moving {} to {} — drop it on a frontline slot, or the field for the first free one.",
             hero_name(hero),
@@ -4046,7 +4222,7 @@ fn error_text(err: &GameError) -> String {
         GameError::Unblockable => "That attack can't be blocked.".into(),
         GameError::NothingToDraw => "There is nothing left to draw.".into(),
         GameError::HandOverLimit => {
-            format!("Your hand is over the {MAX_HAND_SIZE}-card limit — discard one first.")
+            "Your hand is over the card limit — discard one first.".into()
         }
         GameError::HandWithinLimit => "Your hand isn't over the limit; there's nothing to discard.".into(),
         other => other.to_string(),

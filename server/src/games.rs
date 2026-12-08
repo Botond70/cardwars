@@ -53,6 +53,7 @@ struct MatchRow {
     /// before card sets existed.
     card_set: CardSet,
     game_version: String,
+    rules_version: u32,
     /// The room's last update (unix seconds): when it finished, for a
     /// finished match.
     updated_at: i64,
@@ -83,6 +84,7 @@ impl MatchRow {
             data_version: self.data_version,
             card_set: self.card_set.id().to_string(),
             game_version: self.game_version.clone(),
+            rules_version: self.rules_version,
         }
     }
 
@@ -93,7 +95,7 @@ impl MatchRow {
 
 const MATCH_COLUMNS: &str = "g.id, g.status, g.host_id, g.guest_id, h.username, u.username,
      g.host_deck, g.guest_deck, g.seed, g.winner_seat, g.forfeit, g.data_version, g.updated_at,
-     g.card_set, g.game_version
+     g.card_set, g.game_version, g.rules_version
      FROM games g JOIN users h ON h.id = g.host_id LEFT JOIN users u ON u.id = g.guest_id";
 
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MatchRow> {
@@ -113,6 +115,7 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MatchRow> {
         updated_at: row.get(12)?,
         card_set: CardSet::from_id(&row.get::<_, String>(13)?),
         game_version: row.get(14)?,
+        rules_version: row.get(15)?,
     })
 }
 
@@ -169,7 +172,7 @@ fn rebuild(conn: &Connection, rules: &Rules, row: &MatchRow) -> ApiResult<Game> 
         .ok_or_else(|| ApiError::bad_request("That match hasn't started."))?;
     let mut game = rules
         .for_set(row.card_set)
-        .build_game(decks, row.seed)
+        .build_game(decks, row.seed, rules.ruleset_for(row.rules_version))
         .map_err(ApiError::internal)?;
     for (index, entry) in load_moves(conn, row.id, 0)?.into_iter().enumerate() {
         game.apply_move(entry.seat, entry.mv).map_err(|error| {
@@ -332,8 +335,8 @@ pub(crate) async fn create(
     let seed: u64 = rand::rng().random();
     let deck = serde_json::to_string(&body.deck).map_err(ApiError::internal)?;
     conn.execute(
-        "INSERT INTO games (host_id, status, seed, host_deck, data_version, card_set, game_version, created_at, updated_at)
-         VALUES (?1, 'waiting', ?2, ?3, ?4, ?6, ?7, ?5, ?5)",
+        "INSERT INTO games (host_id, status, seed, host_deck, data_version, card_set, game_version, rules_version, created_at, updated_at)
+         VALUES (?1, 'waiting', ?2, ?3, ?4, ?6, ?7, ?8, ?5, ?5)",
         params![
             user.id,
             seed as i64,
@@ -342,6 +345,7 @@ pub(crate) async fn create(
             now(),
             state.rules.card_set().id(),
             GAME_VERSION,
+            state.rules.ruleset().version,
         ],
     )?;
     let row = load_row(&conn, conn.last_insert_rowid())?;
@@ -371,7 +375,11 @@ pub(crate) async fn join(
         .clone()
         .ok_or_else(|| ApiError::internal(format!("match {id} lost its host deck")))?;
     let game = rules
-        .build_game([host_deck, body.deck.clone()], row.seed)
+        .build_game(
+            [host_deck, body.deck.clone()],
+            row.seed,
+            state.rules.ruleset_for(row.rules_version),
+        )
         .map_err(ApiError::bad_request)?;
     let deck = serde_json::to_string(&body.deck).map_err(ApiError::internal)?;
     let joined = conn.execute(

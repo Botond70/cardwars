@@ -7,7 +7,7 @@
 
 use gemknight::game::{DeckList, Move};
 use gemknight_api::{
-    AuthResponse, Credentials, DeckChoiceBody, DeckId, ErrorBody, MatchId, MatchInfo,
+    AuthResponse, Credentials, DeckChoiceBody, DeckId, ErrorBody, GameData, MatchId, MatchInfo,
     MatchRecorded, MatchReport, MatchUpdate, MoveAccepted, MovePost, OpenMatch, SavedDeck,
 };
 use reqwest::{RequestBuilder, Response, StatusCode};
@@ -42,6 +42,11 @@ impl Client {
 
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base)
+    }
+
+    /// The card sets and rules the server plays with.
+    pub async fn game_data(&self) -> Result<GameData, String> {
+        self.json(self.http.get(self.url("/api/data"))).await
     }
 
     pub async fn register(&self, credentials: &Credentials) -> Result<AuthResponse, String> {

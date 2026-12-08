@@ -52,8 +52,10 @@ use gemknight_api::{
     AuthResponse, Credentials, DeckId, DeckList, ErrorBody, MatchRecorded, MatchReport, SavedDeck,
     UserId, UserProfile, validate_deck_shape, validate_password, validate_username,
 };
-use gemknight::card_set::CardSet;
-use gemknight::game::{Game, GameConfig, Move};
+use gemknight::card_set::{CardSet, retired_cards};
+use gemknight::ruleset::Ruleset;
+use gemknight_api::{CardSetData, GameData};
+use gemknight::game::{Game, GameConfig, Move, catalog_from_yaml, data_fingerprint};
 use gemknight::hero_abilities;
 use gemknight_api::MatchId;
 use rand::Rng;
@@ -128,6 +130,10 @@ pub struct Rules {
     /// curated content, not a player's own build).
     presets: Vec<DeckList>,
     older: HashMap<CardSet, Rules>,
+    /// This set's files, as served to clients.
+    files: CardSetData,
+    /// Every ruleset version; only the current set's copy is used.
+    rulesets: Vec<Ruleset>,
 }
 
 impl Rules {
@@ -152,6 +158,13 @@ impl Rules {
             data_version: CardSet::fingerprint(cards_yaml, abilities_yaml),
             presets,
             older: HashMap::new(),
+            files: CardSetData {
+                id: set.id().to_string(),
+                cards: cards_yaml.to_string(),
+                abilities: abilities_yaml.to_string(),
+                decks: decks_yaml.to_string(),
+            },
+            rulesets: vec![Ruleset::V1],
         })
     }
 
@@ -172,6 +185,33 @@ impl Rules {
         Ok(self)
     }
 
+    /// Replaces the ruleset versions (the default is just version 1).
+    pub fn with_rulesets(mut self, rules_yaml: &str) -> Result<Self, String> {
+        self.rulesets = Ruleset::parse_all(rules_yaml)?;
+        Ok(self)
+    }
+
+    /// The rules new matches are played under.
+    pub fn ruleset(&self) -> Ruleset {
+        Ruleset::newest(&self.rulesets)
+    }
+
+    /// The rules a match recorded.
+    pub(crate) fn ruleset_for(&self, version: u32) -> Ruleset {
+        Ruleset::find(&self.rulesets, version)
+    }
+
+    /// Everything clients need to deal the same games.
+    pub(crate) fn game_data(&self) -> GameData {
+        GameData {
+            card_sets: std::iter::once(&self.files)
+                .chain(self.older.values().map(|rules| &rules.files))
+                .cloned()
+                .collect(),
+            rules: serde_json::to_string(&self.rulesets).expect("rulesets serialize"),
+        }
+    }
+
     /// The card set new matches are dealt with.
     pub fn card_set(&self) -> CardSet {
         self.set
@@ -190,7 +230,31 @@ impl Rules {
     /// Checks a deck's shape and that it names only real cards.
     pub(crate) fn check_deck(&self, deck: &DeckList) -> Result<(), String> {
         validate_deck_shape(deck)?;
-        self.catalog.check(deck)
+        self.catalog
+            .check(deck)
+            .map_err(|error| self.retired_card_problem(deck).unwrap_or(error))
+    }
+
+    /// Names the cards in `deck` that an older set had and this one dropped.
+    fn retired_card_problem(&self, deck: &DeckList) -> Option<String> {
+        let catalog = |rules: &Rules| catalog_from_yaml(&rules.files.cards).ok();
+        let older: Vec<_> = CardSet::ALL
+            .into_iter()
+            .rev()
+            .filter_map(|set| self.older.get(&set).and_then(catalog))
+            .collect();
+        let names: Vec<String> = retired_cards(deck, &catalog(self)?, &older)
+            .into_iter()
+            // Ids no set ever had keep the plain "unknown card" answer.
+            .filter(|(name, _)| !name.starts_with("card "))
+            .map(|(name, count)| format!("{name} ×{count}"))
+            .collect();
+        (!names.is_empty()).then(|| {
+            format!(
+                "No longer in the game: {}. Edit this deck in the deck builder to replace them.",
+                names.join(", ")
+            )
+        })
     }
 
     /// Cards, heroes and special heroes over their copy limit, or none for
@@ -242,11 +306,13 @@ impl Rules {
     }
 
     /// Deals a game exactly as both clients will.
-    pub(crate) fn build_game(&self, decks: [DeckList; 2], seed: u64) -> Result<Game, String> {
-        let config = GameConfig {
-            seed: Some(seed),
-            ..GameConfig::default()
-        };
+    pub(crate) fn build_game(
+        &self,
+        decks: [DeckList; 2],
+        seed: u64,
+        ruleset: Ruleset,
+    ) -> Result<Game, String> {
+        let config = GameConfig::with_rules(ruleset, Some(seed));
         let mut game = Game::from_decks(&self.cards_yaml, decks, config)
             .map_err(|error| format!("Those decks can't be played together: {error}"))?;
         game.set_hero_abilities(self.abilities.clone())
@@ -318,6 +384,19 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              updated_at INTEGER NOT NULL
          );
          CREATE INDEX IF NOT EXISTS games_status ON games(status);
+         CREATE TABLE IF NOT EXISTS card_sets (
+             id TEXT PRIMARY KEY,
+             cards TEXT NOT NULL,
+             abilities TEXT NOT NULL,
+             decks TEXT NOT NULL,
+             source_version INTEGER NOT NULL,
+             published_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS rulesets (
+             version INTEGER PRIMARY KEY,
+             data TEXT NOT NULL,
+             published_at INTEGER NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS game_moves (
              game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
              idx INTEGER NOT NULL,
@@ -352,7 +431,71 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              ALTER TABLE games ADD COLUMN game_version TEXT NOT NULL DEFAULT '';",
         )?;
     }
+    // Every match from before rules were versioned was played under 1.
+    let has_rules_version: bool = conn.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('games') WHERE name = 'rules_version'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_rules_version {
+        conn.execute_batch("ALTER TABLE games ADD COLUMN rules_version INTEGER NOT NULL DEFAULT 1;")?;
+    }
     Ok(())
+}
+
+/// Stores a card set's files in the database and returns what the database
+/// now holds, which is what the server plays with. A row is replaced only
+/// when the files it was published from have changed since, so edits made
+/// to the database itself survive restarts.
+pub fn publish_card_set(conn: &Connection, files: CardSetData) -> rusqlite::Result<CardSetData> {
+    let source = data_fingerprint(&[&files.cards, &files.abilities, &files.decks]) as i64;
+    conn.execute(
+        "INSERT INTO card_sets (id, cards, abilities, decks, source_version, published_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (id) DO UPDATE SET cards = ?2, abilities = ?3, decks = ?4,
+             source_version = ?5, published_at = ?6
+         WHERE source_version != ?5",
+        params![files.id, files.cards, files.abilities, files.decks, source, now()],
+    )?;
+    conn.query_row(
+        "SELECT cards, abilities, decks FROM card_sets WHERE id = ?1",
+        [&files.id],
+        |row| {
+            Ok(CardSetData {
+                id: files.id.clone(),
+                cards: row.get(0)?,
+                abilities: row.get(1)?,
+                decks: row.get(2)?,
+            })
+        },
+    )
+}
+
+/// Adds ruleset versions the database hasn't seen (published ones never
+/// change) and returns every stored version as a rules file.
+pub fn publish_rulesets(conn: &Connection, rules_yaml: &str) -> Result<String, String> {
+    let failed = |error: rusqlite::Error| format!("rulesets: {error}");
+    for rules in Ruleset::parse_all(rules_yaml)? {
+        let data = serde_json::to_string(&rules).map_err(|error| error.to_string())?;
+        conn.execute(
+            "INSERT OR IGNORE INTO rulesets (version, data, published_at) VALUES (?1, ?2, ?3)",
+            params![rules.version, data, now()],
+        )
+        .map_err(failed)?;
+    }
+    let mut query = conn
+        .prepare("SELECT data FROM rulesets ORDER BY version")
+        .map_err(failed)?;
+    let rows = query
+        .query_map([], |row| row.get::<_, String>(0))
+        .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+        .map_err(failed)?;
+    Ok(format!("[{}]", rows.join(",")))
+}
+
+/// `GET /api/data`: the card sets and rules clients should deal with.
+async fn game_data(State(state): State<AppState>) -> Json<GameData> {
+    Json(state.rules.game_data())
 }
 
 /// Removes expired sessions; returns how many.
@@ -626,6 +769,7 @@ impl FromRequestParts<AppState> for AuthUser {
 
 pub fn router(state: AppState) -> Router {
     Router::new()
+        .route("/api/data", get(game_data))
         .route("/api/register", post(register))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
@@ -862,8 +1006,8 @@ fn store_demo(conn: &Connection, players: [UserId; 2], report: &MatchReport<Move
     conn.execute(
         "INSERT INTO games
              (host_id, guest_id, status, seed, host_deck, guest_deck, winner_seat, forfeit, data_version,
-              card_set, game_version, created_at, updated_at)
-         VALUES (?1, ?2, 'finished', ?3, ?4, ?5, ?6, 0, ?7, ?9, ?10, ?8, ?8)",
+              card_set, game_version, rules_version, created_at, updated_at)
+         VALUES (?1, ?2, 'finished', ?3, ?4, ?5, ?6, 0, ?7, ?9, ?10, ?11, ?8, ?8)",
         params![
             players[0],
             players[1],
@@ -876,6 +1020,7 @@ fn store_demo(conn: &Connection, players: [UserId; 2], report: &MatchReport<Move
             // An unknown or missing set is stored as legacy.
             CardSet::from_id(&report.card_set).id(),
             report.game_version.chars().take(32).collect::<String>(),
+            report.rules_version.max(1),
         ],
     )?;
     let id = conn.last_insert_rowid();
@@ -896,6 +1041,8 @@ mod card_set_tests {
     const CARDS: &str = include_str!("../../data/cards.yaml");
     const CARDS_V10: &str = include_str!("../../data/cards_v10.yaml");
     const DECKS_V10: &str = include_str!("../../data/decks_v10.yaml");
+    const CARDS_V14: &str = include_str!("../../data/cards_v14.yaml");
+    const DECKS_V14: &str = include_str!("../../data/decks_v14.yaml");
     const CARDS_LEGACY: &str = include_str!("../../data/cards_legacy.yaml");
     const ABILITIES: &str = include_str!("../../data/abilities.yaml");
     const DECKS: &str = include_str!("../../data/decks.yaml");
@@ -904,10 +1051,34 @@ mod card_set_tests {
     fn rules() -> Rules {
         Rules::from_yaml(CARDS, ABILITIES, DECKS)
             .unwrap()
+            .with_older_set(CardSet::V14, CARDS_V14, ABILITIES, DECKS_V14)
+            .unwrap()
             .with_older_set(CardSet::V10, CARDS_V10, ABILITIES, DECKS_V10)
             .unwrap()
             .with_older_set(CardSet::Legacy, CARDS_LEGACY, ABILITIES, DECKS_LEGACY)
             .unwrap()
+    }
+
+    #[test]
+    fn the_database_keeps_card_sets_and_rules() {
+        let conn = open_memory_db().unwrap();
+        let files = |cards: &str| CardSetData {
+            id: "v28".into(),
+            cards: cards.into(),
+            abilities: "a".into(),
+            decks: "d".into(),
+        };
+        publish_card_set(&conn, files("one")).unwrap();
+        conn.execute("UPDATE card_sets SET cards = 'edited'", []).unwrap();
+        // Unchanged files don't overwrite an edit made in the database.
+        assert_eq!(publish_card_set(&conn, files("one")).unwrap().cards, "edited");
+        assert_eq!(publish_card_set(&conn, files("two")).unwrap().cards, "two");
+
+        let rules = include_str!("../../data/rules.yaml");
+        publish_rulesets(&conn, rules).unwrap();
+        // A published version never changes.
+        let stored = publish_rulesets(&conn, &rules.replace("max_hand_size: 7", "max_hand_size: 9")).unwrap();
+        assert_eq!(Ruleset::parse_all(&stored).unwrap(), [Ruleset::V1]);
     }
 
     #[test]
@@ -940,18 +1111,18 @@ mod card_set_tests {
     #[test]
     fn each_card_set_deals_its_own_cards() {
         let rules = rules();
-        assert_eq!(rules.card_set(), CardSet::V14);
+        assert_eq!(rules.card_set(), CardSet::V28);
         let legacy = rules.for_set(CardSet::Legacy);
-        let current = rules.for_set(CardSet::V14);
+        let current = rules.for_set(CardSet::V28);
         assert_eq!(rules.for_set(CardSet::V10).card_set(), CardSet::V10);
         assert_eq!(legacy.card_set(), CardSet::Legacy);
-        assert_eq!(current.card_set(), CardSet::V14);
+        assert_eq!(current.card_set(), CardSet::V28);
 
         let decks = |yaml| -> [DeckList; 2] {
             gemknight::game::decks_from_yaml(yaml).unwrap().try_into().unwrap()
         };
-        let old = legacy.build_game(decks(DECKS_LEGACY), 5).unwrap();
-        let new = current.build_game(decks(DECKS), 5).unwrap();
+        let old = legacy.build_game(decks(DECKS_LEGACY), 5, Ruleset::V1).unwrap();
+        let new = current.build_game(decks(DECKS), 5, Ruleset::V1).unwrap();
         // Leo Gulae (101) changed in v10; the legacy copy keeps its old
         // stats under a `_legacy` name.
         let old_leo = old.hero_definition(1, 101).unwrap();
@@ -968,12 +1139,14 @@ mod card_set_tests {
         let preset = gemknight::game::decks_from_yaml(DECKS_LEGACY).unwrap();
         assert!(rules.for_set(CardSet::Legacy).check_deck(&preset[1]).is_ok());
         assert!(rules.for_set(CardSet::V10).check_deck(&preset[1]).is_err());
+        let error = rules.check_deck(&preset[1]).unwrap_err();
+        assert!(error.contains("Karmok Csapása ×"), "{error}");
     }
 
     #[test]
     fn an_unloaded_set_falls_back_to_the_current_one() {
         let rules = Rules::from_yaml(CARDS, ABILITIES, DECKS).unwrap();
-        assert_eq!(rules.for_set(CardSet::Legacy).card_set(), CardSet::V14);
+        assert_eq!(rules.for_set(CardSet::Legacy).card_set(), CardSet::V28);
     }
 
     #[test]
@@ -983,6 +1156,6 @@ mod card_set_tests {
         // The fingerprint the last pre-v10 build recorded.
         assert!(CardSet::Legacy.replays_exactly(7_171_639_164_274_991_370, legacy.data_version));
         assert!(CardSet::Legacy.replays_exactly(legacy.data_version, legacy.data_version));
-        assert!(!CardSet::V14.replays_exactly(7_171_639_164_274_991_370, rules.data_version));
+        assert!(!CardSet::V28.replays_exactly(7_171_639_164_274_991_370, rules.data_version));
     }
 }

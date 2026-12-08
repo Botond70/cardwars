@@ -61,6 +61,7 @@ fn config() -> GameConfig {
         starting_hero_hand: 15,
         first_player: Some(0),
         seed: None,
+        rules: crate::ruleset::Ruleset::V1,
     }
 }
 
@@ -416,6 +417,8 @@ fn support_zone_needs_reach_while_the_frontline_is_held() {
                     all_targets: false,
                     purge: false,
                     discard_equipment: false,
+                    per_ally: None,
+                    weaken: 0,
                 },
                 heroes: vec![],
             },
@@ -484,6 +487,8 @@ fn extra_targets_hit_the_nearest_frontline_neighbours() {
                     all_targets: false,
                     purge: false,
                     discard_equipment: false,
+                    per_ally: None,
+                    weaken: 0,
                 },
                 heroes: vec![],
             },
@@ -2093,5 +2098,249 @@ fn moves_survive_json() {
     for mv in moves {
         let json = serde_json::to_string(&mv).unwrap();
         assert_eq!(serde_json::from_str::<Move>(&json).unwrap(), mv, "{json}");
+    }
+}
+
+// -- Card set v28, against the real card file -----------------------------
+
+const V28: &str = include_str!("../../data/cards.yaml");
+
+fn v28(id: HeroId) -> HeroDefinition {
+    let catalog = catalog_from_yaml(V28).unwrap();
+    catalog
+        .heroes
+        .into_iter()
+        .chain(catalog.special_heroes)
+        .find(|hero| hero.id == id)
+        .unwrap()
+}
+
+fn v28_card(id: CardId, copy: CardId) -> MixedCard {
+    let mut card = catalog_from_yaml(V28)
+        .unwrap()
+        .mixed_cards
+        .into_iter()
+        .find(|card| card.catalog_id == id)
+        .unwrap();
+    card.id = copy;
+    card
+}
+
+/// A game in player 0's combat phase with the given v28 heroes in play.
+fn table(mine: &[HeroId], theirs: &[HeroId]) -> Game {
+    let mut game = start_game();
+    for (player, ids) in [mine, theirs].into_iter().enumerate() {
+        for (slot, &id) in ids.iter().enumerate() {
+            place(&mut game, player, v28(id), v28(id).roles[0], slot);
+        }
+        for hero in &mut game.players[player].field {
+            hero.summoned_turn = None;
+        }
+    }
+    to_combat(&mut game);
+    game
+}
+
+fn reserve(game: &mut Game, player: PlayerId, id: HeroId) {
+    game.players[player].special_reserve.insert(id, v28(id));
+}
+
+fn settle(game: &mut Game) {
+    if game.pending_attack().is_some() {
+        game.pass_response(1).unwrap();
+    }
+}
+
+#[test]
+fn an_amber_heart_brings_its_hero_back_once_and_takes_it_when_destroyed() {
+    let mut game = table(&[], &[201]);
+    game.players[1].commander_id = 201;
+    reserve(&mut game, 1, 250);
+    game.purge_hero(1, 201).unwrap();
+    assert_eq!(game.winner(), None);
+    assert_eq!(game.hero_status(1, 201), Some(HeroStatus::Active));
+    assert_eq!(game.hero_role(1, 250), Some(Role::Support));
+    game.purge_hero(1, 250).unwrap();
+    assert!(game.in_purgatory(1, 201));
+    assert_eq!(game.winner(), Some(0));
+}
+
+#[test]
+fn without_its_heart_in_the_special_deck_a_hero_just_dies() {
+    let mut game = table(&[], &[202]);
+    game.purge_hero(1, 202).unwrap();
+    assert!(game.in_purgatory(1, 202));
+}
+
+#[test]
+fn quercor_and_ulmor_resist_one_kind_of_attack_each() {
+    let mut game = table(&[203], &[202, 208]);
+    // Fraxion's 20 against Quercor's 22+6 does nothing...
+    game.attack(0, 203, 202).unwrap();
+    settle(&mut game);
+    assert_eq!(game.hero_status(1, 202), Some(HeroStatus::Active));
+    // ...and Radix Impalement's 26 against Ulmor's 20+6 only ties.
+    let mut game = table(&[203], &[208]);
+    hand_card(&mut game, 0, v28_card(2205, 900));
+    game.play_ability(0, 900, 203, Some(208), None).unwrap();
+    settle(&mut game);
+    assert_eq!(game.hero_status(1, 208), Some(HeroStatus::DownUntilPreparation));
+    // Fraxion wins ties: it stays up.
+    assert_eq!(game.hero_status(0, 203), Some(HeroStatus::Active));
+}
+
+#[test]
+fn taxurion_weakens_its_target_without_stacking() {
+    let mut game = table(&[206], &[207]);
+    game.attack(0, 206, 207).unwrap();
+    settle(&mut game);
+    assert_eq!(game.hero_defense(1, 207), Some(20));
+    game.weaken(1, 207, &[(206, 4)]);
+    assert_eq!(game.hero_defense(1, 207), Some(20));
+}
+
+#[test]
+fn arbmortus_auras_count_other_allies_only() {
+    let game = table(&[207, 209, 203], &[]);
+    assert_eq!(game.hero_attack(0, 209), Some(26));
+    assert_eq!(game.hero_defense(0, 209), Some(18));
+    assert_eq!(game.hero_defense(0, 207), Some(24));
+}
+
+#[test]
+fn betularis_salixor_and_populath_react_to_arriving_and_reviving() {
+    let mut game = table(&[205], &[203]);
+    game.attack(0, 205, 203).unwrap();
+    // 14 + 6 beats Fraxion's 12.
+    assert_eq!(game.events().iter().rev().find_map(|event| match event {
+        GameEvent::Attack { strength, .. } => Some(*strength),
+        _ => None,
+    }), Some(20));
+
+    let mut game = table(&[204, 210], &[]);
+    for id in [204, 210] {
+        game.set_hero_down(0, id, HeroStatus::Down).unwrap();
+        game.recover_hero(0, id).unwrap();
+    }
+    assert_eq!(game.hero_defense(0, 204), Some(22));
+    assert_eq!(game.hero_attack(0, 210), Some(14));
+}
+
+#[test]
+fn furor_silvae_scales_with_allies_and_purges() {
+    let mut game = table(&[203, 207, 209], &[206]);
+    hand_card(&mut game, 0, v28_card(2201, 900));
+    game.play_ability(0, 900, 203, Some(206), None).unwrap();
+    settle(&mut game);
+    assert!(game.in_purgatory(1, 206));
+}
+
+#[test]
+fn arbmortus_reactions_protect_the_attacked() {
+    // Burt's 10 would lose to 12+6 anyway; the card's bonus is what's checked.
+    let mut game = table(&[10], &[203]);
+    hand_card(&mut game, 1, v28_card(2202, 900));
+    game.attack(0, 10, 203).unwrap();
+    game.play_ability(1, 900, 203, None, None).unwrap();
+    assert_eq!(game.hero_defense(1, 203), Some(18));
+
+    let mut game = table(&[1], &[251, 203]);
+    game.players[1].field.retain(|hero| hero.id() != 203);
+    place(&mut game, 1, v28(207), Role::Support, 0);
+    hand_card(&mut game, 1, v28_card(2203, 901));
+    game.attack(0, 1, 251).unwrap();
+    game.play_ability(1, 901, 207, None, None).unwrap();
+    assert_eq!(game.hero_status(1, 251), Some(HeroStatus::Active));
+    assert!(game.pending_attack().is_none());
+}
+
+#[test]
+fn paul_and_lydia_hold_and_down_enemies_once_a_turn() {
+    let mut game = table(&[15, 16], &[2, 3]);
+    game.use_hero_power(0, 15, 2).unwrap();
+    assert!(game.use_hero_power(0, 15, 3).is_err());
+    game.use_hero_power(0, 16, 3).unwrap();
+    assert_eq!(game.hero_status(1, 3), Some(HeroStatus::Down));
+    end_turn(&mut game);
+    assert_eq!(game.hero_status(1, 3), Some(HeroStatus::Active));
+    assert!(game.hero_flags(1, 2).unwrap().disabled);
+}
+
+#[test]
+fn leo_gulae_grows_one_form_per_turn_end() {
+    let mut game = table(&[150], &[]);
+    game.players[0].commander_id = 150;
+    reserve(&mut game, 0, 151);
+    reserve(&mut game, 0, 152);
+    end_turn(&mut game);
+    assert_eq!(game.hero_status(0, 151), Some(HeroStatus::Active));
+    assert_eq!(game.hero_status(0, 152), None);
+    assert_eq!(game.commander_id(0), Some(151));
+    assert_eq!(game.winner(), None);
+}
+
+/// Random legal moves with whole v28 decks, to shake out panics.
+#[test]
+fn random_arbmortus_games_run_cleanly() {
+    use rand::Rng;
+    let catalog = catalog_from_yaml(V28).unwrap();
+    let cards: Vec<CardId> = [2201, 2202, 2203, 2204, 2205, 2206, 4003, 4005, 4009, 4004]
+        .into_iter()
+        .flat_map(|id| [id; 4])
+        .collect();
+    let arbmortus = DeckList {
+        name: "Arbmortus".into(),
+        commander: 201,
+        hero_ids: (201..=210).collect(),
+        special_hero_ids: (250..=259).collect(),
+        card_ids: cards,
+    };
+    let preset = decks_from_yaml(include_str!("../../data/decks.yaml")).unwrap();
+    assert!(!catalog.heroes.is_empty());
+    for seed in 0..6 {
+        let other = if seed % 3 == 0 { arbmortus.clone() } else { preset[seed % 2].clone() };
+        let config = GameConfig::with_rules(crate::ruleset::Ruleset::V1, Some(seed as u64));
+        let mut game = Game::from_decks(V28, [arbmortus.clone(), other], config).unwrap();
+        let mut rng = StdRng::seed_from_u64(seed as u64);
+        for _ in 0..250 {
+            if game.winner().is_some() {
+                break;
+            }
+            let player = game.acting_player();
+            let mut options = game.response_options();
+            if game.pending_attack().is_some() {
+                options.push(Action::PassResponse);
+            } else {
+                let own = game.field_ids(player);
+                let enemy = game.field_ids(1 - player);
+                for &hero in &own {
+                    options.push(Action::WithholdSupply { hero });
+                    for &target in &enemy {
+                        options.push(Action::Attack { attacker: hero, target });
+                        options.push(Action::HeroPower { hero, target });
+                    }
+                }
+                for hero in game.hero_hand(player).unwrap() {
+                    for role in Game::ROLES {
+                        options.push(Action::Summon { hero: hero.id, role, slot: None });
+                    }
+                }
+                for card in game.hand(player).unwrap() {
+                    options.extend(game.card_actions(player, card));
+                    options.push(Action::DiscardCard { card });
+                }
+                options.push(Action::DeployCommander { slot: None });
+            }
+            options.retain(|&action| game.can_perform(player, action));
+            if options.is_empty() || rng.random_range(0..5) == 0 {
+                if game.advance_phase().is_ok() {
+                    continue;
+                }
+            }
+            if !options.is_empty() {
+                let pick = options[rng.random_range(0..options.len())];
+                game.perform(player, pick).unwrap();
+            }
+        }
     }
 }

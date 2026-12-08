@@ -31,6 +31,9 @@ struct Draft {
     hero_ids: Vec<HeroId>,
     special_hero_ids: Vec<HeroId>,
     card_counts: HashMap<CardId, u32>,
+    /// Told to the player: cards dropped on opening because they've left
+    /// the game.
+    retired: Option<String>,
 }
 
 impl Draft {
@@ -42,12 +45,21 @@ impl Draft {
             hero_ids: Vec::new(),
             special_hero_ids: Vec::new(),
             card_counts: HashMap::new(),
+            retired: None,
         }
     }
 
-    fn from_saved(saved: &SavedDeck) -> Self {
+    /// Cards no longer in `catalog` are left out: they have no tile, so they
+    /// could never be removed by hand and the deck could never be saved.
+    fn from_saved(saved: &SavedDeck, catalog: &CardCatalog) -> Self {
+        let retired = crate::retired_card_problem(&saved.deck);
         let mut card_counts = HashMap::new();
-        for &id in &saved.deck.card_ids {
+        for &id in saved
+            .deck
+            .card_ids
+            .iter()
+            .filter(|&&id| catalog.mixed_cards.iter().any(|card| card.catalog_id == id))
+        {
             *card_counts.entry(id).or_insert(0) += 1;
         }
         Self {
@@ -57,6 +69,7 @@ impl Draft {
             hero_ids: saved.deck.hero_ids.clone(),
             special_hero_ids: saved.deck.special_hero_ids.clone(),
             card_counts,
+            retired,
         }
     }
 
@@ -243,6 +256,8 @@ pub fn DeckbuilderScreen(token: String, on_close: EventHandler<()>) -> Element {
                                 for saved in list {
                                     {
                                         let edit_target = saved.clone();
+                                        let edit_catalog = catalog.clone();
+                                        let outdated = crate::retired_card_problem(&saved.deck).is_some();
                                         let delete_id = saved.id;
                                         let mut delete = delete.clone();
                                         rsx! {
@@ -253,6 +268,9 @@ pub fn DeckbuilderScreen(token: String, on_close: EventHandler<()>) -> Element {
                                                         if !saved.validity.valid {
                                                             span { class: "deck-editor-warning", " ⚠ INVALID" }
                                                         }
+                                                        if outdated {
+                                                            span { class: "deck-editor-warning", " ⚠ HAS REMOVED CARDS" }
+                                                        }
                                                     }
                                                     span { class: "deck-row-meta",
                                                         "{saved.deck.hero_ids.len()} heroes · {saved.deck.special_hero_ids.len()} special · {saved.deck.card_ids.len()} cards"
@@ -262,7 +280,7 @@ pub fn DeckbuilderScreen(token: String, on_close: EventHandler<()>) -> Element {
                                                     class: "seat-button match-button",
                                                     onclick: move |_| {
                                                         error.set(None);
-                                                        draft.set(Some(Draft::from_saved(&edit_target)));
+                                                        draft.set(Some(Draft::from_saved(&edit_target, &edit_catalog)));
                                                     },
                                                     "EDIT"
                                                 }
@@ -485,6 +503,9 @@ fn DeckEditor(
 
     rsx! {
         div { class: "deck-editor",
+            if let Some(notice) = draft.retired.clone() {
+                p { class: "lobby-error", "{notice}" }
+            }
             label { class: "seat-field deck-editor-name",
                 span { "DECK NAME" }
                 input {

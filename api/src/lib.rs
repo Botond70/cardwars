@@ -196,6 +196,9 @@ pub struct MatchReport<M> {
     /// The reporting client's game version.
     #[serde(default)]
     pub game_version: String,
+    /// The ruleset version played under; 0 (an older client) means 1.
+    #[serde(default)]
+    pub rules_version: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +243,23 @@ pub struct OpenMatch {
     pub created_at: i64,
 }
 
+/// One card set's files, as the server's database holds them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardSetData {
+    pub id: String,
+    pub cards: String,
+    pub abilities: String,
+    pub decks: String,
+}
+
+/// `GET /api/data`: every card set and ruleset the server plays with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameData {
+    pub card_sets: Vec<CardSetData>,
+    /// A rules file (`data/rules.yaml` format) with every version.
+    pub rules: String,
+}
+
 /// Body of `POST /api/games` (create) and `POST /api/games/{id}/join`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeckChoiceBody {
@@ -279,6 +299,10 @@ pub struct MatchInfo {
     /// game versions.
     #[serde(default)]
     pub game_version: String,
+    /// The ruleset version the match is played under; 0 (an older server)
+    /// means 1.
+    #[serde(default)]
+    pub rules_version: u32,
 }
 
 /// `GET /api/games/{id}?since=n`: the match and every move from `since` on.

@@ -1,11 +1,12 @@
-# Card set v14 (card_set: v14) — the CURRENT cards, from
-# GemKnight_kartyak_no_archetype_v14.xlsx. Older sets (cards_v10.yaml,
-# cards_legacy.yaml) stay frozen for old replays. A card keeps its id across
+# Card set v28 (card_set: v28) — the CURRENT cards, from
+# GemKnight_kartyak_no_archetype_v28.xlsx. Older sets (cards_v14.yaml,
+# cards_v10.yaml, cards_legacy.yaml) stay frozen for old replays. A card keeps its id across
 # sets when it is the same card, even if its numbers changed.
 #
 # Names and texts are copied from the sheet. `text` is what the card says;
-# `effect` / `traits` are the parts the engine enforces. Effects of type
-# `manual` (and hero `passive` text without a matching trait) are shown to
+# `script` is the part the engine enforces, in the ability markup
+# (src/card_script.rs). Cards marked
+# `|manual|` (and hero `passive` text without a matching sentence) are shown to
 # the players but resolved by hand.
 #
 # Hero "Ellátmány" is used as both summon cost and per-turn upkeep. A
@@ -15,43 +16,43 @@
 abilities:
   # -- Kano Obshole ---------------------------------------------------------
   - id: 2001
-    name: Lunaris Slash
+    name: Lunaris Sectura
     heroes: [2]
     genome_cost: 2
     limit: 0
-    text: "Egy Genom támadás mely a kard pengéjének ívét kihasználva ölt formát amely egy félholdra hasonlít."
-    effect: { type: attack, power: 10 }
+    text: "Genom támadás, amely a kard pengéjének ívét követve félhold alakot ölt."
+    script: "|attr_card_name| |attacks| with |attr_atk:{+10} attack|."
   - id: 2002
-    name: Solaris Expolsion
+    name: Solaris Explosio
     heroes: [2]
     genome_cost: 1 # "1+" on the sheet
     limit: 0
-    effect: { type: attack, power: 14 }
+    script: "|attr_card_name| |attacks| with |attr_atk:{+14} attack|."
   - id: 2003
-    name: Frozen World
+    name: Glacialis Orbis
     heroes: [2]
     genome_cost: 3
     limit: 0
-    effect: { type: manual }
+    script: "|manual|: resolve the card text by hand."
   - id: 2004
-    name: Star Mirage
+    name: Imago Stellaris
     heroes: [2]
     genome_cost: 1
     limit: 0
-    effect: { type: attack, power: 8 }
+    script: "|attr_card_name| |attacks| with |attr_atk:{+8} attack|."
   - id: 2005
-    name: Meteor Rain!
+    name: Impetus Meteori
     heroes: [2]
     genome_cost: 1
     limit: 0
-    effect: { type: attack, power: 6 }
+    script: "|attr_card_name| |attacks| with |attr_atk:{+6} attack|."
   - id: 2006
-    name: Lightyear
+    name: Annus Lucis
     heroes: [2]
     genome_cost: 1 # "1+"; the lasting card is simplified to one dodge
     limit: 0
-    text: "Képes elkerülni egy támadást vagy képességet. Ha elfogy a Genom a lap megsemmisül."
-    effect: { type: block, self_only: true }
+    text: "A képesség használatával elkerülhető egy támadás vagy képesség. Ha a hős Genomja elfogy, a lap megsemmisül."
+    script: "|attr_card_name| |dodges| |event:an attack| |duration:as a {reaction}|."
 
   # -- Rose Rubillion -------------------------------------------------------
   - id: 2007
@@ -59,28 +60,28 @@ abilities:
     heroes: [3]
     genome_cost: 1
     limit: 0
-    text: "Képes 3 Hőst egyszerre támadni."
-    effect: { type: attack, power: 4, extra_targets: 2 }
+    text: "A képesség használatával egyszerre három hős támadható."
+    script: "|attr_card_name| |attacks| with |attr_atk:{+4} attack|, hitting |extra:{2} more heroes|."
   - id: 2008
     name: Rosebush Sentinel
     heroes: [3]
     genome_cost: 1
     limit: 0
-    text: "Képes blokkolni egy támadást."
-    effect: { type: block }
+    text: "A képesség használatával egy támadás blokkolható."
+    script: "|attr_card_name| |blocks| |event:an attack| |duration:as a {reaction}|."
   - id: 2009
     name: Whirling Spire Spear
     heroes: [3]
     genome_cost: 4
     limit: 0
-    effect: { type: attack, power: 18 }
+    script: "|attr_card_name| |attacks| with |attr_atk:{+18} attack|."
   - id: 2010
     name: Roseus Catena
     heroes: [3]
     genome_cost: 2
     limit: 0
-    text: "2 kiválasztott ellenséges Hőssel nem lehet támadni 1 körig."
-    effect: { type: disable, extra_targets: 1 }
+    text: "Válassz ki két ellenséges hőst. A kiválasztott hősök egy körig nem támadhatnak."
+    script: "|attr_card_name| |disables| |target:an {opponent}| and |extra:{1} neighbour| |duration:on their next turn|."
 
   # -- Tristan Saphiremore --------------------------------------------------
   - id: 2011
@@ -88,22 +89,22 @@ abilities:
     heroes: [4]
     genome_cost: 2
     limit: 0
-    text: "Képes támogató hősöket támadni. A képesség használata után el kell dobni a felszerelést."
-    effect: { type: attack, power: 8, reaches_support: true, discard_equipment: true }
+    text: "A képesség használatával a támogató zónában tartózkodó hősök is támadhatók. A képesség használata után el kell dobni a felszerelést."
+    script: "|attr_card_name| |attacks| with |attr_atk:{+8} attack|, reaching |zone:the support zone too|; |trait:discards the equipment|."
   - id: 2012
     name: Shockwave
     heroes: [4]
     genome_cost: 2
     limit: 0
-    text: "1 körig nem lehet egyik Hőssel sem támadni (Kivéve az adott hőst)"
-    effect: { type: manual }
+    text: "Egy körig egyetlen hős sem támadhat, kivéve a képességet használó hőst."
+    script: "|manual|: resolve the card text by hand."
   - id: 2013
     name: Lightning Speed
     heroes: [4]
     genome_cost: 2
     limit: 0
-    text: "A képesség aktiválásának körében képes elkerülni egy támadást."
-    effect: { type: block, self_only: true }
+    text: "A képességet használó hős az aktiválás körében elkerülhet egy támadást."
+    script: "|attr_card_name| |dodges| |event:an attack| |duration:as a {reaction}|."
 
   # -- William Amethorn -----------------------------------------------------
   - id: 2014
@@ -111,28 +112,28 @@ abilities:
     heroes: [5]
     genome_cost: 2
     limit: 0
-    text: "Képes 3 Hőst egyszerre támadni beleértve a Támogató karaktereket is."
-    effect: { type: attack, power: 6, extra_targets: 2, reaches_support: true }
+    text: "A képesség használatával egyszerre három hős támadható, beleértve a támogató zónában tartózkodó hősöket is."
+    script: "|attr_card_name| |attacks| with |attr_atk:{+6} attack|, hitting |extra:{2} more heroes|, reaching |zone:the support zone too|."
   - id: 2015
     name: Lumin Impact
     heroes: [5]
     genome_cost: 3
     limit: 0
-    effect: { type: attack, power: 10 }
+    script: "|attr_card_name| |attacks| with |attr_atk:{+10} attack|."
   - id: 2016
     name: Luminis Blade
     heroes: [5]
     genome_cost: 1
     limit: 0
-    text: "Képes Támogató Hősöket támadni."
-    effect: { type: attack, power: 4, reaches_support: true }
+    text: "A képesség használatával a támogató zónában tartózkodó hősök is támadhatók."
+    script: "|attr_card_name| |attacks| with |attr_atk:{+4} attack|, reaching |zone:the support zone too|."
   - id: 2017
     name: Ametist Seal
     heroes: [5]
     genome_cost: 3
     limit: 0
-    text: "Képes egy Hőst Down pozícióba fordítani a párbaj végéig. (Nem lehet visszafordítani)"
-    effect: { type: seal }
+    text: "A képesség használatával egy hős Down állapotba helyezhető a párbaj végéig. Ez az állapot nem szüntethető meg."
+    script: "|attr_card_name| |seals| |target:an {opponent}|."
 
   # -- Moris Jadelion -------------------------------------------------------
   - id: 2018
@@ -140,15 +141,15 @@ abilities:
     heroes: [1]
     genome_cost: 2
     limit: 0
-    text: "Egy kiválasztott ellenséges Hős nem támadhat a párbaj végéig."
-    effect: { type: disable, permanent: true }
+    text: "Válassz ki egy ellenséges hőst. A kiválasztott hős a párbaj végéig nem támadhat."
+    script: "|attr_card_name| |disables| |target:an {opponent}| |duration:for the rest of the duel|."
   - id: 2019
     name: Dark Shadow Blade
     heroes: [1]
     genome_cost: 4
     limit: 0
-    text: "Képes átszúrni egy blokkoló képességet."
-    effect: { type: attack, power: 16, unblockable: true }
+    text: "A képesség támadása áttörhet egy blokkoló képességet."
+    script: "|attr_card_name| |attacks| with |attr_atk:{+16} attack|; |trait:unblockable|."
 
   # -- Baron Ciambron (also usable by his Giganto form) ----------------------
   - id: 2020
@@ -156,35 +157,35 @@ abilities:
     heroes: [6, 50]
     genome_cost: 2
     limit: 0
-    effect: { type: attack, power: 10 }
+    script: "|attr_card_name| |attacks| with |attr_atk:{+10} attack|."
   - id: 2021
     name: Rectus Medialis
     heroes: [6, 50]
     genome_cost: 2
     limit: 0
-    text: "Ha aktiválsz egy támadó képességet kap +10 támadópontot."
-    effect: { type: buff, attack: 10 }
+    text: "Ha támadó képességet aktiválsz, a hős +10 ATK-ot kap."
+    script: "|attr_card_name| |gains| |attr_atk:{+10} attack| |duration:until end of turn|."
   - id: 2022
     name: Giganto Explosio
     heroes: [6, 50]
     genome_cost: 5
     limit: 0
-    text: "Képes az összes Hőst támadni a pályán beleértve a támogató Hősöket is."
-    effect: { type: attack, power: 15, all_targets: true, reaches_support: true }
+    text: "A képesség használatával a pályán tartózkodó összes hős támadható, beleértve a támogató zónában tartózkodó hősöket is."
+    script: "|attr_card_name| |attacks| with |attr_atk:{+15} attack|, hitting |zone:every enemy hero|, reaching |zone:the support zone too|."
   - id: 2023
     name: Anima Exos
     heroes: [6]
     genome_cost: 2
     limit: 0
-    text: "Meg tud idézni egy speciális karaktert."
-    effect: { type: summon_special, hero: 50, role: attacker }
+    text: "A képesség használatával megidézhető egy különleges karakter."
+    script: "|attr_card_name| |summons| |hero:Baron Ciambron (Giganto Brachius Lacertus)| as |role:attacker|."
   - id: 2024
     name: Gladius Grade
     heroes: [6, 50]
     genome_cost: 4
     limit: 0
-    text: "Ha aktiválják ezt a képességet"
-    effect: { type: manual }
+    text: "A képesség aktiválásakor…"
+    script: "|manual|: resolve the card text by hand."
 
   # -- George Achatellus ----------------------------------------------------
   - id: 2025
@@ -192,28 +193,28 @@ abilities:
     heroes: [7]
     genome_cost: 3
     limit: 0
-    text: "Azonnal a purgatóriumba küldi a legyőzött Hőst."
-    effect: { type: attack, power: 8, purge: true }
+    text: "A képesség által legyőzött hős azonnal a Purgatóriumba kerül."
+    script: "|attr_card_name| |attacks| with |attr_atk:{+8} attack|; |trait:purges|."
   - id: 2026
     name: X-Tension
     heroes: [7]
     genome_cost: 3
     limit: 0
-    effect: { type: attack, power: 10 }
+    script: "|attr_card_name| |attacks| with |attr_atk:{+10} attack|."
   - id: 2027
     name: Infinitus Volneris
     heroes: [7]
     genome_cost: 0
     limit: 0
-    text: "Képes egyszerre 2 Hőst támadni."
-    effect: { type: attack, power: 4, extra_targets: 1 }
+    text: "A képesség használatával egyszerre két hős támadható."
+    script: "|attr_card_name| |attacks| with |attr_atk:{+4} attack|, hitting |extra:{1} more heroes|."
   - id: 2028
     name: Invicibility Dead
     heroes: [7]
     genome_cost: 5
     limit: 0
-    text: "Ha aktiválják ezt a képességet nem lehet blokkolni."
-    effect: { type: attack, power: 16, unblockable: true }
+    text: "A képesség támadása nem blokkolható."
+    script: "|attr_card_name| |attacks| with |attr_atk:{+16} attack|; |trait:unblockable|."
 
   # -- Emily Aquarion -------------------------------------------------------
   - id: 2029
@@ -221,14 +222,14 @@ abilities:
     heroes: [8]
     genome_cost: 4
     limit: 0
-    text: "Képes visszahozni egy Hőst a Purgatóriumból."
-    effect: { type: resurrect_hero }
+    text: "A képesség használatával egy hős visszahozható a Purgatóriumból."
+    script: "|attr_card_name| |returns| your latest fallen hero to your hand."
   - id: 2030
     name: Brain storm
     heroes: [8]
     genome_cost: 2
     limit: 0
-    effect: { type: attack, power: 8 }
+    script: "|attr_card_name| |attacks| with |attr_atk:{+8} attack|."
 
   # -- Leo Gulae (and his special forms) ------------------------------------
   - id: 2101
@@ -236,22 +237,22 @@ abilities:
     heroes: [101, 150, 151, 152, 153]
     genome_cost: 3
     limit: 0
-    text: "Képes 3 Hőst támadni a Frontvonalon."
-    effect: { type: attack, power: 10, extra_targets: 2 }
+    text: "A képesség használatával három, a frontvonalon tartózkodó hős támadható."
+    script: "|attr_card_name| |attacks| with |attr_atk:{+10} attack|, hitting |extra:{2} more heroes|."
   - id: 2102
     name: Greedy Claws
     heroes: [101, 150, 151, 152, 153]
     genome_cost: 5
     limit: 0
-    text: "Képes egy támadás támadópontjait a felére csökkenteni."
-    effect: { type: attack, power: 16 } # the halving is resolved by hand
+    text: "A képesség használatával egy támadás támadópontja a felére csökkenthető."
+    script: "|attr_card_name| |attacks| with |attr_atk:{+16} attack|."
   - id: 2103
     name: Libération
     heroes: [101]
     genome_cost: 3
     limit: 0
-    text: "Képes megidézni egy Speciális Lidérc király karaktert."
-    effect: { type: summon_special, hero: 150, role: attacker }
+    text: "A képesség használatával megidézhető egy különleges Lidérc király karakter."
+    script: "|attr_card_name| |summons| |hero:Léo Gulae Uns| as |role:attacker|."
 
   # -- Lidérc ---------------------------------------------------------------
   - id: 2104
@@ -259,106 +260,102 @@ abilities:
     heroes: [102, 103, 104, 105, 106, 107, 108, 109]
     genome_cost: 3
     limit: 0
-    text: "Válassz ki 2 Lidérc hőst a frontvonalról, küldd a purgatóriumba, majd az aktiváló hős megkapja ezek támadó és védelmi pontjait."
-    effect: { type: sacrifice, race: Lidérc, count: 2 }
+    text: "Válassz ki két, a frontvonalon tartózkodó Lidérc hőst, és küldd őket a Purgatóriumba. A képességet aktiváló hős megkapja e két hős támadó- és védekezőpontjait."
+    script: "|attr_card_name| |sacrifices| |count:{2}| |race:Lidérc| allies and takes their strength."
   # -- Arbmortus (new in v10) -------------------------------------------------
-  # Most of their effects aren't enforced yet; players apply them by hand.
   - id: 2201
     name: Furor Silvae
     heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
     genome_cost: 2
     limit: 0
-    text: "Támadó. Minden más saját aktív Arbmortus után +4 ATK, maximum +16. Ha az ATK meghaladja a célpont DEF-jét, a célpont azonnal Purgatóriumba kerül."
-    effect: { type: manual }
+    text: "Támadó. A képességet használó hős minden más saját, aktív Arbmortus hős után +4 ATK-ot kap, legfeljebb +16 ATK-ot. Ha a támadópont meghaladja a célpont védekezőpontját, a célpont azonnal a Purgatóriumba kerül."
+    script: "|attr_card_name| |attacks| with |attr_atk:{+0} attack|, plus |scaling:{4} attack| per other active |race:Arbmortus| ally, at most |cap:+{16}|; |trait:purges|."
   - id: 2202
     name: Cortex Aeternus
     heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
     genome_cost: 1
     limit: 0
-    text: "Reaction. A megtámadott Arbmortus +6 DEF-et kap a következő előkészítő fázisig."
-    effect: { type: manual }
+    text: "Reaction. A megtámadott Arbmortus hős +6 DEF-et kap a következő előkészítő fázisig."
+    script: "|attr_card_name| |gains| |attr_def:{+6} defense| when attacked |duration:as a {reaction}|."
   - id: 2203
     name: Custodia Succini
     heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
     genome_cost: 2
     limit: 0
-    text: "Reaction. A megtámadott Borostyánszív immunis a támadásokra a következő előkészítő fázisig."
-    effect: { type: manual }
+    text: "Reaction. A megtámadott Borostyánszív a következő előkészítő fázisig immunis a támadásokra."
+    script: "|attr_card_name| |protects| |zone:the attacked amber heart| |duration:as a {reaction}|."
   - id: 2204
     name: Vita Terrae
     heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
     genome_cost: 1
     limit: 0
-    text: "Támogató. Egy aktív Arbmortus használhatja. Azonnal +3 ellátmány."
-    effect: { type: manual }
+    text: "Támogató. Kizárólag aktív Arbmortus hős használhatja. Aktiválásakor azonnal 3 ellátmányt kapsz."
+    script: "|attr_card_name| |produces| |attr_supply:{3} supply|."
   - id: 2205
     name: Radix Impalement
     heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
     genome_cost: 1
     limit: 0
-    text: "Támadó. +6 ATK az adott támadásra."
-    effect: { type: attack, power: 6 }
+    text: "Támadó. A képességet használó hős az adott támadás során +6 ATK-ot kap."
+    script: "|attr_card_name| |attacks| with |attr_atk:{+6} attack|."
   - id: 2206
     name: Toxicum Silvae
     heroes: [201, 202, 203, 204, 205, 206, 207, 208, 209, 210]
     genome_cost: 2
     limit: 0
-    text: "Támadó. A célpont −6 DEF-et kap a következő saját előkészítő fázisáig. Nem halmozható."
-    effect: { type: manual }
+    text: "Támadó. A célpont −6 DEF-et kap a következő saját előkészítő fázisáig. A hatás nem halmozható."
+    script: "|attr_card_name| |attacks| with |attr_atk:{+0} attack|; |weakens| the target by |attr_def:{-6} defense|."
 items:
   - id: 4001
     name: Csata Kürt
     limit: 0
     text: "Minden Lovag Hős támadópontja +4-gyel növekszik."
-    effect: { type: buff_class, class: Lovag, attack: 4 }
+    script: "Your |class:Lovag| heroes |gain| |attr_atk:{+4} attack| |duration:until end of turn|."
   - id: 4002
     name: Csata Dob
     limit: 0
     text: "Minden Lovag Hős védelmipontja +2-vel növekszik."
-    reaction: true
-    effect: { type: buff_class, class: Lovag, defense: 2 }
+    script: "Your |class:Lovag| heroes |gain| |attr_def:{+2} defense| |duration:until end of turn| |duration:as a {reaction}|."
   - id: 4003
     name: Lumivera Elixir
     limit: 0
     text: "Visszatölti egy Hős genomját 2-vel"
-    effect: { type: restore_genome, amount: 2 }
+    script: "A hero |restores| |attr_genome:{2} genome|."
   - id: 4004
     name: Triagenoid
     limit: 0
     text: "Aktiváláskor kiválasztasz egy saját Hőst valamint az ellenfél egyik Hősét ezután csak egymást támadhatják."
-    effect: { type: duel }
+    script: "Two chosen heroes |duels| each other."
   - id: 4005
     name: Vakító Villanás
     limit: 0
     text: "Abban a körben amiben aktiválták egyik fél sem támadhat."
-    reaction: true
-    effect: { type: lock_attacks }
+    script: "|locks| all attacks this turn |duration:as a {reaction}|."
   - id: 4006
     name: Hulla tetem
     limit: 0
     text: "Ha van 'Lidérc' hős a pályán minden purgatóriumba küldött Hős után +1 Ellátmányt kap."
-    effect: { type: manual }
+    script: "|manual|: resolve the card text by hand."
   - id: 4007
     name: Erősítés
     limit: 0
     text: "Ha az ellenfélnek 2-vel több hőse van a frontvonalon, 4 ellátmányért a pakliból a frontvonalra idézhetsz egy hőst."
-    effect: { type: reinforce, cost: 4, margin: 2 }
+    script: "|summons| a hero from the deck for |cost:{4} supply| |condition:when outnumbered| by |min:{2} heroes|."
   - id: 4008
     name: Támogatás
     limit: 0
     text: "2 ellátmányért a paklidból a kezedbe vehetsz egy hőst."
-    effect: { type: search_hero, cost: 2 }
+    script: "|searches| |zone:the hero deck| for |cost:{2} supply|."
   - id: 4009
     name: Barikád
     limit: 0
     text: "Válassz ki 2 zónát a frontvonalon, az ellenfél ebben a körben nem támadhatja az ott lévő hősöket."
-    reaction: true
-    effect: { type: protect, zones: 2 }
+    script: "|protects| |count:{2}| |zone:frontline slots| this turn |duration:as a {reaction}|."
   - id: 4011
     name: Nyílzápor
     limit: 0
     text: "Neutrális. 2 ellátmányért 6 ATK-kal támadhat 2 Support zónában lévő hőst. Körönként egyszer újraaktiválható, 2 ellátmányért."
-    effect: { type: manual }
+    script: "|manual|: resolve the card text by hand."
 # Velora, Silen, Smaragd páncél, Mirravelis and Opál páncél belong to Luna
 # and Lana Smaragon and Chery Opalot, who have no hero card yet.
 equipment:
@@ -376,6 +373,24 @@ equipment:
   - { id: 3013, name: Citrin Páncél, heroes: [7], attack_bonus: 0, defense_bonus: 6, limit: 0 }
   - { id: 3014, name: Fortivar, heroes: [6, 50], attack_bonus: 16, defense_bonus: 6, limit: 0 }
   - { id: 3015, name: Cianit Páncél, heroes: [6, 50], attack_bonus: 0, defense_bonus: 4, limit: 0 }
+  - id: 3016
+    name: Velora
+    heroes: [13]
+    attack_bonus: 4
+    defense_bonus: 0
+    limit: 0
+  - id: 3017
+    name: Silen
+    heroes: [14]
+    attack_bonus: 4
+    defense_bonus: 0
+    limit: 0
+  - id: 3018
+    name: Smaragd páncél
+    heroes: [13, 14]
+    attack_bonus: 0
+    defense_bonus: 2
+    limit: 0
 
 heroes:
   # -- Lovagrend (knights) --------------------------------------------------
@@ -393,8 +408,8 @@ heroes:
     supply_production: 5
     limit: 0
     passive: "Ha az ellenfél frontvonalán egynél több hős van, minden ott lévő hős után +4 ATK és +4 DEF. Maximum +20 ATK és +20 DEF; az aktuális létszám alapján."
-    traits:
-      - { type: per_enemy_frontline, attack: 4, defense: 4, min: 2 }
+    script:
+      - "|attr_card_name| |gains| |attr_atk:{+4} attack| and |attr_def:{+4} defense| |condition:per enemy on the frontline|, from |min:{2} enemies|."
   - id: 2
     name: Kano Obshole
     race: Ember
@@ -409,10 +424,8 @@ heroes:
     supply_production: 0
     limit: 0
     passive: "Ha a saját oldaladon legalább egy szerepel a következő hősök közül: \"Tristan Saphiremore\", \"Rose Rubillion\", \"William Amethorn\", \"Luna Smaragon\", \"Lana Smaragon\", \"Chery Opalot\", +4 ATK-ot kap. A feltétel megszűnésekor a buff megszűnik."
-    traits:
-      - type: with_allies_attack
-        names: [Tristan Saphiremore, Rose Rubillion, William Amethorn, Luna Smaragon, Lana Smaragon, Chery Opalot]
-        amount: 4
+    script:
+      - "|attr_card_name| |gains| |attr_atk:{+4} attack| |condition:while an ally is present|: |who:Tristan Saphiremore| or |who:Rose Rubillion| or |who:William Amethorn| or |who:Luna Smaragon| or |who:Lana Smaragon| or |who:Chery Opalot|."
   - id: 3
     name: Rose Rubillion
     race: Ember
@@ -427,11 +440,8 @@ heroes:
     supply_production: 0
     limit: 0
     passive: "Ha \"Tristan Saphiremore\", \"William Amethorn\", \"Luna Smaragon\", \"Lana Smaragon\", \"Chery Opalot\" vagy \"Kano Obshole\" Down állapotba vagy a temetőbe kerül, +6 ATK-ot kap. Maximum +6 ATK."
-    traits:
-      - type: growth_on_ally_down
-        names: [Tristan Saphiremore, William Amethorn, Luna Smaragon, Lana Smaragon, Chery Opalot, Kano Obshole]
-        attack: 6
-        max: 6
+    script:
+      - "|attr_card_name| |gains| |attr_atk:{+6} attack| |condition:whenever an ally falls|: |who:Tristan Saphiremore| or |who:William Amethorn| or |who:Luna Smaragon| or |who:Lana Smaragon| or |who:Chery Opalot| or |who:Kano Obshole|, at most |cap:+{6}|."
   - id: 4
     name: Tristan Saphiremore
     race: Ember
@@ -446,8 +456,8 @@ heroes:
     supply_production: 0
     limit: 0
     passive: "Körönként egyszer a vegyes pakliból keres egy felszerelés lapot."
-    traits:
-      - type: search_equipment_per_turn
+    script:
+      - "|attr_card_name| |searches| |zone:the mixed deck for an equipment card| |condition:once per turn|."
   - id: 5
     name: William Amethorn
     race: Ember
@@ -477,8 +487,8 @@ heroes:
     supply_production: 3
     limit: 0
     passive: "Amíg \"Baron Ciambron\" a pályán van, minden Lovag +6 DEF-et kap."
-    traits:
-      - { type: class_defense_aura, class: Lovag, amount: 6 }
+    script:
+      - "|attr_card_name| |gains| |attr_def:{+6} defense| |condition:for every hero of the class| |class:Lovag|."
   - id: 7
     name: George Achatellus
     race: Ember
@@ -493,8 +503,8 @@ heroes:
     supply_production: 1 # "1+ ellátmány/kör"
     limit: 0
     passive: "Amíg egyedül van a frontvonalon, +5 DEF-et kap."
-    traits:
-      - { type: alone_defense, amount: 5 }
+    script:
+      - "|attr_card_name| |gains| |attr_def:{+5} defense| |condition:while alone on the frontline|."
   - id: 8
     name: Emily Aquarion
     race: Ember
@@ -525,8 +535,8 @@ heroes:
     supply_production: 0
     limit: 0
     passive: "Körönként egyszer visszatölti minden Hős Genomját 1-gyel."
-    traits:
-      - { type: genome_aura, amount: 1 }
+    script:
+      - "|attr_card_name| |restores| |attr_genome:{1} genome| to every ally |condition:each turn|."
   - id: 10
     name: Burt Rodonit
     race: Ember
@@ -542,8 +552,8 @@ heroes:
     supply_production: 0
     limit: 0
     passive: "Amíg \"Rosemarry Rodonit\" a pályán van, +10 DEF-et kap."
-    traits:
-      - { type: with_allies_defense, names: [Rosemarry Rodonit], amount: 10 }
+    script:
+      - "|attr_card_name| |gains| |attr_def:{+10} defense| |condition:while an ally is present|: |who:Rosemarry Rodonit|."
   - id: 12
     name: Rosemarry Rodonit
     race: Ember
@@ -557,8 +567,8 @@ heroes:
     supply_production: 0
     limit: 0
     passive: "Amíg \"Burt Rodonit\" a pályán van, +10 ATK-ot kap."
-    traits:
-      - { type: with_allies_attack, names: [Burt Rodonit], amount: 10 }
+    script:
+      - "|attr_card_name| |gains| |attr_atk:{+10} attack| |condition:while an ally is present|: |who:Burt Rodonit|."
   # A merchant, so both decks may hire him.
   - id: 11
     name: Theodor Monteo
@@ -573,6 +583,85 @@ heroes:
     limit: 0
     passive: "Minden körben ad 3 ellátmányt."
 
+  - id: 13
+    name: Luna Smaragon
+    race: Ember
+    archetype: Lovagrend
+    class: Lovag
+    rank: Harmadosztály
+    roles: [attacker]
+    attack: 16
+    defense: 10
+    genome: 3
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Amíg \"Lana Smaragon\" a pályán van, e hős +6 ATK-ot és +6 DEF-et kap."
+    script:
+      - "|attr_card_name| |gains| |attr_atk:{+6} attack| |condition:while an ally is present|: |who:Lana Smaragon|."
+      - "|attr_card_name| |gains| |attr_def:{+6} defense| |condition:while an ally is present|: |who:Lana Smaragon|."
+  - id: 14
+    name: Lana Smaragon
+    race: Ember
+    archetype: Lovagrend
+    class: Lovag
+    rank: Harmadosztály
+    roles: [attacker]
+    attack: 16
+    defense: 10
+    genome: 3
+    upkeep_cost: 1
+    supply_production: 0
+    limit: 0
+    passive: "Amíg \"Luna Smaragon\" a pályán van, e hős +6 ATK-ot és +6 DEF-et kap."
+    script:
+      - "|attr_card_name| |gains| |attr_atk:{+6} attack| |condition:while an ally is present|: |who:Luna Smaragon|."
+      - "|attr_card_name| |gains| |attr_def:{+6} defense| |condition:while an ally is present|: |who:Luna Smaragon|."
+  - id: 15
+    name: Paul Cryolite
+    race: Ember
+    archetype: Lovagrend
+    class: Lovag
+    rank: Alparancsnok
+    roles: [attacker]
+    attack: 30
+    defense: 20
+    genome: 8
+    upkeep_cost: 3
+    supply_production: 0
+    limit: 0
+    passive: "Körönként egyszer válassz ki egy ellenséges hőst. A kiválasztott hős az ellenfél következő körében nem támadhat."
+    script:
+      - "|attr_card_name| |disables| |target:an {opponent}| |condition:once per turn|."
+  - id: 16
+    name: Lydia Chrysabel
+    race: Ember
+    archetype: Lovagrend
+    class: Lovag
+    rank: Alparancsnok
+    roles: [attacker, defender]
+    attack: 28
+    defense: 28
+    genome: 6
+    upkeep_cost: 3
+    supply_production: 0
+    limit: 0
+    passive: "Körönként egyszer válassz ki egy ellenséges hőst. A kiválasztott hős a kör végéig Down állapotba kerül."
+    script:
+      - "|attr_card_name| |downs| |target:an {opponent}| |condition:once per turn|."
+  - id: 17
+    name: Kereskedő
+    race: Ember
+    archetype: Lovagrend
+    class: Kereskedő
+    roles: [support]
+    attack: 0
+    defense: 4
+    genome: 0
+    upkeep_cost: 0
+    supply_production: 2
+    limit: 0
+    passive: "Körönként 2 ellátmányt termel."
   # -- Lidércek (wraiths) ----------------------------------------------------
   - id: 101
     name: Leo Gulae
@@ -588,9 +677,9 @@ heroes:
     supply_production: 0
     limit: 0
     passive: "A támadását nem lehet elkerülni. Parancsnokként: minden legyőzött hős után +5 ellátmány."
-    traits:
-      - { type: unavoidable }
-      - { type: kill_bounty, supply: 5 }
+    script:
+      - "|attr_card_name|'s attacks |cannot_be| |event:dodged or blocked|."
+      - "|attr_card_name| |produces| |attr_supply:{5} supply| |condition:as commander, for each enemy destroyed|."
   - id: 102
     name: Lidérc
     race: Lidérc
@@ -604,8 +693,8 @@ heroes:
     supply_production: 0
     limit: 0
     passive: "Minden általa elpusztított hős után +2 ATK és +2 DEF."
-    traits:
-      - { type: growth_on_kill, attack: 2, defense: 2 }
+    script:
+      - "|attr_card_name| |gains| |attr_atk:{+2} attack| and |attr_def:{+2} defense| |condition:for each hero it destroys|."
   - id: 103
     name: Lidérc Noctigemis
     race: Lidérc
@@ -619,8 +708,8 @@ heroes:
     supply_production: 0
     limit: 0
     passive: "Minden általa elpusztított hős után +2 ATK és +2 DEF. Ha a purgatóriumba kerül megidéz 2 Lidérc hőst."
-    traits:
-      - { type: growth_on_kill, attack: 2, defense: 2 }
+    script:
+      - "|attr_card_name| |gains| |attr_atk:{+2} attack| and |attr_def:{+2} defense| |condition:for each hero it destroys|."
   - id: 104
     name: Lidérc Vorare
     race: Lidérc
@@ -634,8 +723,8 @@ heroes:
     supply_production: 0
     limit: 0
     passive: "Minden általa elpusztított hős után +2 ATK és +2 DEF. Körönként egyszer: visszakever egy hőst a pakliba és ellátmányt kap."
-    traits:
-      - { type: growth_on_kill, attack: 2, defense: 2 }
+    script:
+      - "|attr_card_name| |gains| |attr_atk:{+2} attack| and |attr_def:{+2} defense| |condition:for each hero it destroys|."
   - id: 105
     name: Lidérc Tenax
     race: Lidérc
@@ -650,8 +739,8 @@ heroes:
     supply_production: 0
     limit: 0
     passive: "Minden általa elpusztított hős után +2 ATK és +2 DEF."
-    traits:
-      - { type: growth_on_kill, attack: 2, defense: 2 }
+    script:
+      - "|attr_card_name| |gains| |attr_atk:{+2} attack| and |attr_def:{+2} defense| |condition:for each hero it destroys|."
   - id: 106
     name: Lidérc Velox
     race: Lidérc
@@ -665,9 +754,9 @@ heroes:
     supply_production: 0
     limit: 0
     passive: "Minden általa elpusztított hős után +2 ATK és +2 DEF. Támogató zónában lévő hősöket is támad."
-    traits:
-      - { type: growth_on_kill, attack: 2, defense: 2 }
-      - { type: reaches_support }
+    script:
+      - "|attr_card_name| |gains| |attr_atk:{+2} attack| and |attr_def:{+2} defense| |condition:for each hero it destroys|."
+      - "|attr_card_name| |reaches| |zone:the support zone|."
   - id: 107
     name: Lidérc Lovag Skorvax
     race: Lidérc
@@ -681,8 +770,8 @@ heroes:
     supply_production: 0
     limit: 0
     passive: "Amíg a pályán van, a pályán lévő Lidércek +4 ATK-ot kapnak."
-    traits:
-      - { type: race_attack_aura, race: Lidérc, amount: 4 }
+    script:
+      - "|attr_card_name| |gains| |attr_atk:{+4} attack| |condition:for every hero of the race| |race:Lidérc|."
   - id: 108
     name: Lidérc Lovag Tenebris
     race: Lidérc
@@ -710,8 +799,8 @@ heroes:
     supply_production: 0
     limit: 0
     passive: "Ha a pályára kerül csak őt lehet támadni."
-    traits:
-      - { type: guardian }
+    script:
+      - "|attr_card_name| |guards| its side: only it can be attacked |condition:while on the frontline|."
 
   # -- Arbmortus (new in v10) -------------------------------------------------
   # Their passives (and the Borostyánszív summons) are shown to the players
@@ -728,7 +817,9 @@ heroes:
     upkeep_cost: 3
     supply_production: 7
     limit: 0
-    passive: "Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Queen Borostyánszíve\" lapot. Parancsnokként: körönként 7 ellátmányt termel."
+    passive: "Amikor ez a hős első alkalommal a Purgatóriumba kerül, megidézi a \"Queen Borostyánszíve\" hőst a speciális pakliból. Parancsnokként: Körönként 7 ellátmányt termel."
+    script:
+      - "|attr_card_name| |summons| |hero:Queen Borostyánszíve| |condition:the first time it falls|."
   - id: 202
     name: Arbmortus Quercor
     race: Arbmortus
@@ -741,7 +832,10 @@ heroes:
     upkeep_cost: 2
     supply_production: 0
     limit: 0
-    passive: "Normál támadások ellen +6 DEF. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Quercor Borostyánszíve\" lapot."
+    passive: "Normál támadásokkal szemben ez a hős +6 DEF-et kap. Amikor ez a hős első alkalommal a Purgatóriumba kerül, megidézi a \"Quercor Borostyánszíve\" hőst a speciális pakliból."
+    script:
+      - "|attr_card_name| |gains| |attr_def:{+6} defense| |condition:against normal attacks|."
+      - "|attr_card_name| |summons| |hero:Quercor Borostyánszíve| |condition:the first time it falls|."
   - id: 203
     name: Arbmortus Fraxion
     race: Arbmortus
@@ -753,7 +847,10 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "Azonos ATK és DEF esetén csak a célpont kerül Down állapotba. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Fraxion Borostyánszíve\" lapot."
+    passive: "Ha a támadópont és a védekezőpont értéke megegyezik, kizárólag a célpont kerül Down állapotba. Amikor ez a hős első alkalommal a Purgatóriumba kerül, megidézi a \"Fraxion Borostyánszíve\" hőst a speciális pakliból."
+    script:
+      - "|attr_card_name| |wins| |event:ties|: only the target goes down."
+      - "|attr_card_name| |summons| |hero:Fraxion Borostyánszíve| |condition:the first time it falls|."
   - id: 204
     name: Arbmortus Salixor
     race: Arbmortus
@@ -766,7 +863,10 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "Feltámadás után +6 DEF a következő saját előkészítő fázisig. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Salixor Borostyánszíve\" lapot."
+    passive: "Feltámadásakor ez a hős +6 DEF-et kap a következő saját előkészítő fázisig. Amikor ez a hős első alkalommal a Purgatóriumba kerül, megidézi a \"Salixor Borostyánszíve\" hőst a speciális pakliból."
+    script:
+      - "|attr_card_name| |gains| |attr_def:{+6} defense| |condition:after being revived|."
+      - "|attr_card_name| |summons| |hero:Salixor Borostyánszíve| |condition:the first time it falls|."
   - id: 205
     name: Arbmortus Betularis
     race: Arbmortus
@@ -778,7 +878,10 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "Idézés vagy feltámadás utáni első normál támadása +6 ATK. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Betularis Borostyánszíve\" lapot."
+    passive: "Az idézését vagy feltámadását követő első normál támadás során ez a hős +6 ATK-ot kap. Amikor ez a hős első alkalommal a Purgatóriumba kerül, megidézi a \"Betularis Borostyánszíve\" hőst a speciális pakliból."
+    script:
+      - "|attr_card_name| |gains| |attr_atk:{+6} attack| |condition:on its first normal attack after arriving|."
+      - "|attr_card_name| |summons| |hero:Betularis Borostyánszíve| |condition:the first time it falls|."
   - id: 206
     name: Arbmortus Taxurion
     race: Arbmortus
@@ -790,7 +893,10 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "A célpont −4 DEF-et kap a következő saját előkészítő fázisig. Nem halmozható. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Taxurion Borostyánszíve\" lapot."
+    passive: "A célpont −4 DEF-et kap a következő saját előkészítő fázisig. A hatás nem halmozható. Amikor ez a hős első alkalommal a Purgatóriumba kerül, megidézi a \"Taxurion Borostyánszíve\" hőst a speciális pakliból."
+    script:
+      - "|attr_card_name| |weakens| its target by |attr_def:{-4} defense|."
+      - "|attr_card_name| |summons| |hero:Taxurion Borostyánszíve| |condition:the first time it falls|."
   - id: 207
     name: Arbmortus Cedrath
     race: Arbmortus
@@ -803,7 +909,10 @@ heroes:
     upkeep_cost: 2
     supply_production: 0
     limit: 0
-    passive: "Minden más saját aktív Arbmortus +4 DEF-et kap. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Cedrath Borostyánszíve\" lapot."
+    passive: "Minden más saját, aktív Arbmortus hős +4 DEF-et kap. Amikor ez a hős első alkalommal a Purgatóriumba kerül, megidézi a \"Cedrath Borostyánszíve\" hőst a speciális pakliból."
+    script:
+      - "|attr_card_name| |gains| |attr_def:{+4} defense| |condition:for every other hero of the race| |race:Arbmortus|."
+      - "|attr_card_name| |summons| |hero:Cedrath Borostyánszíve| |condition:the first time it falls|."
   - id: 208
     name: Arbmortus Ulmor
     race: Arbmortus
@@ -816,7 +925,10 @@ heroes:
     upkeep_cost: 2
     supply_production: 0
     limit: 0
-    passive: "Képességalapú támadások ellen +6 DEF. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Ulmor Borostyánszíve\" lapot."
+    passive: "Képességalapú támadásokkal szemben ez a hős +6 DEF-et kap. Amikor ez a hős első alkalommal a Purgatóriumba kerül, megidézi a \"Ulmor Borostyánszíve\" hőst a speciális pakliból."
+    script:
+      - "|attr_card_name| |gains| |attr_def:{+6} defense| |condition:against ability attacks|."
+      - "|attr_card_name| |summons| |hero:Ulmor Borostyánszíve| |condition:the first time it falls|."
   - id: 209
     name: Arbmortus Fagorus
     race: Arbmortus
@@ -828,7 +940,10 @@ heroes:
     upkeep_cost: 2
     supply_production: 0
     limit: 0
-    passive: "Minden más saját aktív Arbmortus után +2 ATK. Maximum +8 ATK. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Fagorus Borostyánszíve\" lapot."
+    passive: "Ez a hős minden más saját, aktív Arbmortus hős után +2 ATK-ot kap, legfeljebb +8 ATK-ot. Amikor ez a hős első alkalommal a Purgatóriumba kerül, megidézi a \"Fagorus Borostyánszíve\" hőst a speciális pakliból."
+    script:
+      - "|attr_card_name| |gains| |attr_atk:{+2} attack| |condition:per other active ally of the race| |race:Arbmortus|, at most |cap:+{8}|."
+      - "|attr_card_name| |summons| |hero:Fagorus Borostyánszíve| |condition:the first time it falls|."
   - id: 210
     name: Arbmortus Populath
     race: Arbmortus
@@ -840,7 +955,10 @@ heroes:
     upkeep_cost: 1
     supply_production: 0
     limit: 0
-    passive: "Feltámadásonként tartósan +2 ATK és +2 DEF. Maximum +6 ATK és +6 DEF. Első Purgatóriumba kerülésekor a speciális pakliból megidézi a \"Populath Borostyánszíve\" lapot."
+    passive: "Ez a hős minden feltámadásakor tartósan +2 ATK-ot és +2 DEF-et kap, legfeljebb +6 ATK-ot és +6 DEF-et. Amikor ez a hős első alkalommal a Purgatóriumba kerül, megidézi a \"Populath Borostyánszíve\" hőst a speciális pakliból."
+    script:
+      - "|attr_card_name| |gains| |attr_atk:{+2} attack| and |attr_def:{+2} defense| |condition:for each revival|, up to |count:{3} times|."
+      - "|attr_card_name| |summons| |hero:Populath Borostyánszíve| |condition:the first time it falls|."
 special_heroes:
   - id: 50
     name: Baron Ciambron (Giganto Brachius Lacertus)
@@ -856,8 +974,8 @@ special_heroes:
     supply_production: 0
     limit: 0
     passive: "Amint megidézésre kerül ez a Hős vele együtt megidéződik 2 \"Giganto Brachius\" Hős is."
-    traits:
-      - { type: summon_with, heroes: [51, 52] }
+    script:
+      - "|attr_card_name| |summons| |hero:Giganto Brachius I| and |hero:Giganto Brachius II| |condition:when it arrives|."
   # The sheet has one Giganto Brachius card; two are summoned, so there
   # are two numbered copies.
   - id: 51
@@ -895,8 +1013,10 @@ special_heroes:
     upkeep_cost: 3
     supply_production: 0
     limit: 0
-    passive: "A támadását nem lehet elkerülni."
-    traits: [{ type: unavoidable }]
+    passive: "E hős támadásai nem kerülhetők el. A kör végén megidézi a \"Léo Gulae Deux\" hőst a speciális pakliból."
+    script:
+      - "|attr_card_name|'s attacks |cannot_be| |event:dodged or blocked|."
+      - "|attr_card_name| |evolves| into |hero:Léo Gulae Deux| |condition:at the end of its turn|."
   - id: 151
     name: Léo Gulae Deux
     race: Lidérc
@@ -910,8 +1030,10 @@ special_heroes:
     upkeep_cost: 4
     supply_production: 0
     limit: 0
-    passive: "A támadását nem lehet elkerülni."
-    traits: [{ type: unavoidable }]
+    passive: "E hős támadásai nem kerülhetők el. A kör végén megidézi a \"Léo Gulae Trois\" hőst a speciális pakliból."
+    script:
+      - "|attr_card_name|'s attacks |cannot_be| |event:dodged or blocked|."
+      - "|attr_card_name| |evolves| into |hero:Léo Gulae Trois| |condition:at the end of its turn|."
   - id: 152
     name: Léo Gulae Trois
     race: Lidérc
@@ -925,8 +1047,10 @@ special_heroes:
     upkeep_cost: 4
     supply_production: 0
     limit: 0
-    passive: "A támadását nem lehet elkerülni."
-    traits: [{ type: unavoidable }]
+    passive: "E hős támadásai nem kerülhetők el. A kör végén megidézi a \"Léo Gulae Quatre\" hőst a speciális pakliból."
+    script:
+      - "|attr_card_name|'s attacks |cannot_be| |event:dodged or blocked|."
+      - "|attr_card_name| |evolves| into |hero:Léo Gulae Quatre| |condition:at the end of its turn|."
   - id: 153
     name: Léo Gulae Quatre
     race: Lidérc
@@ -940,12 +1064,12 @@ special_heroes:
     upkeep_cost: 5
     supply_production: 0
     limit: 0
-    passive: "A támadását nem lehet elkerülni."
-    traits: [{ type: unavoidable }]
+    passive: "E hős támadásai nem kerülhetők el. A kör végén megidézi a \"Léo Gulae Finale\" hőst a speciális pakliból."
+    script:
+      - "|attr_card_name|'s attacks |cannot_be| |event:dodged or blocked|."
   # -- Arbmortus Borostyánszív (amber hearts, new in v10) ---------------------
   - id: 250
     name: Queen Borostyánszíve
-    race: Arbmortus
     archetype: Arbmortus
     roles: [support]
     attack: 0
@@ -954,10 +1078,11 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor \"Arbmortus Queen\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Queen\" azonnal meghal."
+    passive: "E lap megidézésekor \"Arbmortus Queen\" aktív állapotban visszatér a pályára. Ha ez a Borostyánszív elpusztul, \"Arbmortus Queen\" azonnal meghal."
+    script:
+      - "|attr_card_name| |binds| |hero:Arbmortus Queen|: if the heart is destroyed, the hero dies."
   - id: 251
     name: Quercor Borostyánszíve
-    race: Arbmortus
     archetype: Arbmortus
     roles: [support]
     attack: 0
@@ -966,10 +1091,11 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor \"Arbmortus Quercor\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Quercor\" azonnal meghal."
+    passive: "E lap megidézésekor \"Arbmortus Quercor\" aktív állapotban visszatér a pályára. Ha ez a Borostyánszív elpusztul, \"Arbmortus Quercor\" azonnal meghal."
+    script:
+      - "|attr_card_name| |binds| |hero:Arbmortus Quercor|: if the heart is destroyed, the hero dies."
   - id: 252
     name: Fraxion Borostyánszíve
-    race: Arbmortus
     archetype: Arbmortus
     roles: [support]
     attack: 0
@@ -978,10 +1104,11 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor \"Arbmortus Fraxion\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Fraxion\" azonnal meghal."
+    passive: "E lap megidézésekor \"Arbmortus Fraxion\" aktív állapotban visszatér a pályára. Ha ez a Borostyánszív elpusztul, \"Arbmortus Fraxion\" azonnal meghal."
+    script:
+      - "|attr_card_name| |binds| |hero:Arbmortus Fraxion|: if the heart is destroyed, the hero dies."
   - id: 253
     name: Salixor Borostyánszíve
-    race: Arbmortus
     archetype: Arbmortus
     roles: [support]
     attack: 0
@@ -990,10 +1117,11 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor \"Arbmortus Salixor\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Salixor\" azonnal meghal."
+    passive: "E lap megidézésekor \"Arbmortus Salixor\" aktív állapotban visszatér a pályára. Ha ez a Borostyánszív elpusztul, \"Arbmortus Salixor\" azonnal meghal."
+    script:
+      - "|attr_card_name| |binds| |hero:Arbmortus Salixor|: if the heart is destroyed, the hero dies."
   - id: 254
     name: Betularis Borostyánszíve
-    race: Arbmortus
     archetype: Arbmortus
     roles: [support]
     attack: 0
@@ -1002,10 +1130,11 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor \"Arbmortus Betularis\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Betularis\" azonnal meghal."
+    passive: "E lap megidézésekor \"Arbmortus Betularis\" aktív állapotban visszatér a pályára. Ha ez a Borostyánszív elpusztul, \"Arbmortus Betularis\" azonnal meghal."
+    script:
+      - "|attr_card_name| |binds| |hero:Arbmortus Betularis|: if the heart is destroyed, the hero dies."
   - id: 255
     name: Taxurion Borostyánszíve
-    race: Arbmortus
     archetype: Arbmortus
     roles: [support]
     attack: 0
@@ -1014,10 +1143,11 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor \"Arbmortus Taxurion\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Taxurion\" azonnal meghal."
+    passive: "E lap megidézésekor \"Arbmortus Taxurion\" aktív állapotban visszatér a pályára. Ha ez a Borostyánszív elpusztul, \"Arbmortus Taxurion\" azonnal meghal."
+    script:
+      - "|attr_card_name| |binds| |hero:Arbmortus Taxurion|: if the heart is destroyed, the hero dies."
   - id: 256
     name: Cedrath Borostyánszíve
-    race: Arbmortus
     archetype: Arbmortus
     roles: [support]
     attack: 0
@@ -1026,10 +1156,11 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor \"Arbmortus Cedrath\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Cedrath\" azonnal meghal."
+    passive: "E lap megidézésekor \"Arbmortus Cedrath\" aktív állapotban visszatér a pályára. Ha ez a Borostyánszív elpusztul, \"Arbmortus Cedrath\" azonnal meghal."
+    script:
+      - "|attr_card_name| |binds| |hero:Arbmortus Cedrath|: if the heart is destroyed, the hero dies."
   - id: 257
     name: Ulmor Borostyánszíve
-    race: Arbmortus
     archetype: Arbmortus
     roles: [support]
     attack: 0
@@ -1038,10 +1169,11 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor \"Arbmortus Ulmor\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Ulmor\" azonnal meghal."
+    passive: "E lap megidézésekor \"Arbmortus Ulmor\" aktív állapotban visszatér a pályára. Ha ez a Borostyánszív elpusztul, \"Arbmortus Ulmor\" azonnal meghal."
+    script:
+      - "|attr_card_name| |binds| |hero:Arbmortus Ulmor|: if the heart is destroyed, the hero dies."
   - id: 258
     name: Fagorus Borostyánszíve
-    race: Arbmortus
     archetype: Arbmortus
     roles: [support]
     attack: 0
@@ -1050,10 +1182,11 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor \"Arbmortus Fagorus\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Fagorus\" azonnal meghal."
+    passive: "E lap megidézésekor \"Arbmortus Fagorus\" aktív állapotban visszatér a pályára. Ha ez a Borostyánszív elpusztul, \"Arbmortus Fagorus\" azonnal meghal."
+    script:
+      - "|attr_card_name| |binds| |hero:Arbmortus Fagorus|: if the heart is destroyed, the hero dies."
   - id: 259
     name: Populath Borostyánszíve
-    race: Arbmortus
     archetype: Arbmortus
     roles: [support]
     attack: 0
@@ -1062,7 +1195,9 @@ special_heroes:
     upkeep_cost: 0
     supply_production: 0
     limit: 0
-    passive: "Megidézésekor \"Arbmortus Populath\" aktív állapotban visszatér a pályára. Ha a Borostyánszív elpusztul, \"Arbmortus Populath\" azonnal meghal."
+    passive: "E lap megidézésekor \"Arbmortus Populath\" aktív állapotban visszatér a pályára. Ha ez a Borostyánszív elpusztul, \"Arbmortus Populath\" azonnal meghal."
+    script:
+      - "|attr_card_name| |binds| |hero:Arbmortus Populath|: if the heart is destroyed, the hero dies."
 
 # Battlefields (Csataterek), listed since v10. The engine has no battlefields yet;
 # they're listed so the card data is complete.

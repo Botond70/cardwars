@@ -252,6 +252,7 @@ async fn match_results_need_both_players_and_update_records() {
         data_version: 999,
         card_set: "v10".into(),
         game_version: "0.2.0".into(),
+        rules_version: 1,
     };
 
     let (status, _) = call(&app, "POST", "/api/matches", None, Some(report([alice.token.clone(), "forged".into()], 0))).await;
@@ -291,6 +292,7 @@ async fn hot_seat_matches_become_watchable_demos() {
         // An older client that doesn't know about card sets.
         card_set: String::new(),
         game_version: String::new(),
+        rules_version: 1,
     };
     let (status, body) = call(&app, "POST", "/api/matches", None, Some(report)).await;
     assert_eq!(status, StatusCode::CREATED);
@@ -338,6 +340,7 @@ async fn reported_matches_keep_their_card_set_and_game_version() {
         data_version: 1,
         card_set: "v10".into(),
         game_version: "0.2.0".into(),
+        rules_version: 1,
     };
     let (status, _) = call(&app, "POST", "/api/matches", None, Some(report)).await;
     assert_eq!(status, StatusCode::CREATED);

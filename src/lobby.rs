@@ -4,6 +4,7 @@
 //! one of their own.
 
 use dioxus::prelude::*;
+use gemknight::ruleset::Ruleset;
 use gemknight::game::{DeckList, HeroDefinition, HeroId};
 use rand::Rng;
 use gemknight_api::{
@@ -131,6 +132,8 @@ pub struct MatchSetup {
     pub seed: Option<u64>,
     /// Set when this computer plays one seat of an online match.
     pub online: Option<OnlineMatch>,
+    /// The ruleset version to play under.
+    pub rules_version: u32,
 }
 
 /// This computer's place in an online match.
@@ -166,6 +169,7 @@ impl MatchSetup {
             decks: [deck(0)?, deck(1)?],
             tokens,
             seed: Some(info.seed),
+            rules_version: info.rules_version,
             online: Some(OnlineMatch {
                 id: info.id,
                 seat: info.your_seat,
@@ -231,6 +235,7 @@ fn match_setup(seats: &[Seat; 2], presets: &[DeckList]) -> Result<MatchSetup, St
         // can be replayed later as a demo from its move log.
         seed: Some(rand::rng().random()),
         online: None,
+        rules_version: Ruleset::newest(&crate::rulesets()).version,
     })
 }
 

@@ -12,7 +12,7 @@
 //! add a variant here, point [`CardSet::CURRENT`] at it, and list it in
 //! [`CardSet::ALL`]. See `CHANGELOG.md`.
 
-use crate::game::data_fingerprint;
+use crate::game::{CardCatalog, DeckList, data_fingerprint};
 
 /// This build's version of the game (engine, rules and UI), recorded with
 /// every match alongside its [`CardSet`].
@@ -26,16 +26,18 @@ pub enum CardSet {
     Legacy,
     /// GemKnight_kartyak_no_archetype_v10.xlsx. Frozen.
     V10,
-    /// GemKnight_kartyak_no_archetype_v14.xlsx.
+    /// GemKnight_kartyak_no_archetype_v14.xlsx. Frozen.
     V14,
+    /// GemKnight_kartyak_no_archetype_v28.xlsx.
+    V28,
 }
 
 impl CardSet {
     /// What new matches are dealt with.
-    pub const CURRENT: Self = Self::V14;
+    pub const CURRENT: Self = Self::V28;
 
     /// Oldest first.
-    pub const ALL: [Self; 3] = [Self::Legacy, Self::V10, Self::V14];
+    pub const ALL: [Self; 4] = [Self::Legacy, Self::V10, Self::V14, Self::V28];
 
     /// The stable id stored with each match (`games.card_set`).
     pub const fn id(self) -> &'static str {
@@ -43,6 +45,7 @@ impl CardSet {
             Self::Legacy => "legacy",
             Self::V10 => "v10",
             Self::V14 => "v14",
+            Self::V28 => "v28",
         }
     }
 
@@ -61,6 +64,7 @@ impl CardSet {
             Self::Legacy => "Legacy cards",
             Self::V10 => "Cards v10",
             Self::V14 => "Cards v14",
+            Self::V28 => "Cards v28",
         }
     }
 
@@ -69,7 +73,8 @@ impl CardSet {
         match self {
             Self::Legacy => "cards_legacy.yaml",
             Self::V10 => "cards_v10.yaml",
-            Self::V14 => "cards.yaml",
+            Self::V14 => "cards_v14.yaml",
+            Self::V28 => "cards.yaml",
         }
     }
 
@@ -78,7 +83,8 @@ impl CardSet {
         match self {
             Self::Legacy => "decks_legacy.yaml",
             Self::V10 => "decks_v10.yaml",
-            Self::V14 => "decks.yaml",
+            Self::V14 => "decks_v14.yaml",
+            Self::V28 => "decks.yaml",
         }
     }
 
@@ -103,7 +109,7 @@ impl CardSet {
             // cards.yaml + abilities.yaml as of commit d7d4add, the last
             // build before v10.
             Self::Legacy => &[7_171_639_164_274_991_370],
-            Self::V10 | Self::V14 => &[],
+            Self::V10 | Self::V14 | Self::V28 => &[],
         }
     }
 
@@ -112,6 +118,37 @@ impl CardSet {
     pub fn replays_exactly(self, recorded: u64, current: u64) -> bool {
         recorded == current || self.known_fingerprints().contains(&recorded)
     }
+}
+
+/// The mixed cards in `deck` that `current` no longer has, each with its
+/// copy count, named from the first of `older` that knows it.
+pub fn retired_cards(
+    deck: &DeckList,
+    current: &CardCatalog,
+    older: &[CardCatalog],
+) -> Vec<(String, usize)> {
+    let mut missing: Vec<(u32, usize)> = Vec::new();
+    for &id in &deck.card_ids {
+        if current.mixed_cards.iter().any(|card| card.catalog_id == id) {
+            continue;
+        }
+        match missing.iter_mut().find(|(known, _)| *known == id) {
+            Some((_, count)) => *count += 1,
+            None => missing.push((id, 1)),
+        }
+    }
+    missing
+        .into_iter()
+        .map(|(id, count)| {
+            let name = older
+                .iter()
+                .flat_map(|catalog| &catalog.mixed_cards)
+                .find(|card| card.catalog_id == id)
+                .map(|card| card.name.trim_end_matches("_legacy").to_string())
+                .unwrap_or_else(|| format!("card {id}"));
+            (name, count)
+        })
+        .collect()
 }
 
 impl Default for CardSet {

@@ -2,7 +2,34 @@
 
 The game and its card data are versioned separately: the **game version**
 is the crate version (`Cargo.toml`), and the **card set** is the card data a
-match is dealt with (`src/card_set.rs`). Every match records both.
+match is dealt with (`src/card_set.rs`). The **ruleset** (`data/rules.yaml`)
+versions the numbers of play. Every match records all three.
+
+## Game 0.4.0 · card set v28 · rules 1
+
+- New card set **v28**, from `GemKnight_kartyak_no_archetype_v28.xlsx`:
+  heroes Luna and Lana Smaragon, Paul Cryolite, Lydia Chrysabel and
+  Kereskedő; equipment Velora, Silen and Smaragd páncél; Latin names for
+  Kano's abilities; new descriptions. Mirravelis and Opál páncél are left
+  out until Chery Opalot has a hero card.
+- **Arbmortus** now works: every hero passive, the amber hearts and all six
+  ability cards.
+- Léo Gulae's forms turn into the next one at the end of their owner's turn.
+- Card rules are written in the ability markup (`script:`, see
+  `src/card_script.rs`).
+- Game rules are versioned. Card sets and rulesets are stored in the
+  server's database and served to clients (`GET /api/data`).
+- Decks holding removed cards (such as Karmok Csapása, "unknown card 2106")
+  now say which, and can be repaired in the deck builder.
+- v14 is frozen (`data/cards_v14.yaml`, `data/decks_v14.yaml`).
+
+How unclear card texts are read:
+
+- A hero is "destroyed" when it goes to the Purgatórium, so an amber heart
+  has to be downed and then hit again.
+- "Revival" is coming back from Down by a card or ability, from the
+  Purgatórium, or by an amber heart.
+- Léo's next form replaces the current one.
 
 ## Game 0.3.0 · card set v14
 

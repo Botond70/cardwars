@@ -10,6 +10,8 @@ use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 
+use crate::card_script;
+use crate::ruleset::Ruleset;
 use crate::hero_abilities::{
     self, Catalog, Condition, Duration, Effect, Event, HeroAbility, Stat, Target, Trigger,
 };
@@ -36,6 +38,8 @@ pub const MAX_HAND_SIZE: usize = 7;
 /// which isn't a `hero_abilities.yaml` ability but reuses the same
 /// once-per-turn bookkeeping.
 const SEARCH_EQUIPMENT: &str = "search_equipment";
+/// Marks a hero's once-a-turn enemy-targeting power as used.
+const HERO_POWER: &str = "hero_power";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -139,6 +143,39 @@ pub enum HeroTrait {
     },
     /// When it enters play, these special heroes enter with it.
     SummonWith { heroes: Vec<HeroId> },
+    // -- Card set v28 ---------------------------------------------------------
+    /// Extra defense against normal attacks.
+    DefenseVsNormal { amount: i8 },
+    /// Extra defense against ability-card attacks.
+    DefenseVsAbility { amount: i8 },
+    /// When its attack ties, only the target goes down.
+    WinsTies,
+    /// Its attacks lower the target's defense until the attacker's next
+    /// preparation. Doesn't stack.
+    WeakenTarget { defense: i8 },
+    /// Extra attack on its first normal attack after entering play or
+    /// being revived.
+    FirstStrike { attack: i8 },
+    /// Extra defense, from being revived until its owner's next preparation.
+    ReviveDefense { amount: i8 },
+    /// Permanent stats per revival, counting at most `times` revivals.
+    ReviveGrowth { attack: i8, defense: i8, times: u8 },
+    /// While it stands active, *other* friendly heroes of the race gain
+    /// defense.
+    OthersDefenseAura { race: String, amount: i8 },
+    /// Attack for each other active friendly hero of the race.
+    PerOtherRaceAttack { race: String, amount: i8, max: i8 },
+    /// The first time it would go to the Purgatórium, the heart is summoned
+    /// from the special deck and brings it straight back.
+    HeartOnFirstDeath { heart: HeroId },
+    /// If this goes to the Purgatórium, hero `of` dies with it.
+    AmberHeart { of: HeroId },
+    /// Once a turn: an enemy hero can't attack on their next turn.
+    DisableEnemyPerTurn,
+    /// Once a turn: an enemy hero is down until the turn ends.
+    DownEnemyPerTurn,
+    /// At the end of its owner's turn, turns into this special hero.
+    EvolvesAtTurnEnd { into: HeroId },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -169,6 +206,10 @@ pub struct HeroDefinition {
     pub taunt: Option<TauntDirection>,
     #[serde(default)]
     pub traits: Vec<HeroTrait>,
+    /// Passive rules in the ability markup (see [`crate::card_script`]);
+    /// compiled into `traits` when the cards are loaded.
+    #[serde(default)]
+    pub script: Vec<String>,
     /// Passive ability text as printed on the card.
     #[serde(default)]
     pub passive: String,
@@ -196,6 +237,7 @@ impl HeroDefinition {
             archetype: String::new(),
             taunt: None,
             traits: Vec::new(),
+            script: Vec::new(),
             passive: String::new(),
             limit: 0,
         }
@@ -251,6 +293,13 @@ pub enum AbilityEffect {
         /// The source hero's equipment is discarded afterwards.
         #[serde(default)]
         discard_equipment: bool,
+        /// Extra power for the source's other active allies of a race.
+        #[serde(default)]
+        per_ally: Option<PerAlly>,
+        /// Lowers the target's defense until the attacker's next
+        /// preparation. Doesn't stack with itself.
+        #[serde(default)]
+        weaken: u8,
     },
     RestoreGenome {
         amount: u8,
@@ -299,8 +348,20 @@ pub enum AbilityEffect {
         race: String,
         count: u8,
     },
+    /// Reaction: the attacked source hero gains defense for this turn.
+    Fortify { defense: i8 },
+    /// Reaction: the attacked amber heart can't be attacked this turn.
+    ShieldHeart,
     /// No automated effect; the players resolve the card text themselves.
     Manual,
+}
+
+/// Attack power that scales with allies.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PerAlly {
+    pub race: String,
+    pub amount: u8,
+    pub max: u8,
 }
 
 impl AbilityEffect {
@@ -314,12 +375,14 @@ impl AbilityEffect {
             all_targets: false,
             purge: false,
             discard_equipment: false,
+            per_ally: None,
+            weaken: 0,
         }
     }
 
     /// Played by the defending player in answer to an attack.
     pub fn is_reaction(&self) -> bool {
-        matches!(self, Self::Block { .. })
+        matches!(self, Self::Block { .. } | Self::Fortify { .. } | Self::ShieldHeart)
     }
 }
 
@@ -445,7 +508,11 @@ struct AbilityCardFile {
     #[serde(default)]
     text: String,
     genome_cost: u8,
-    effect: AbilityEffect,
+    /// Given directly, or written as `script`.
+    #[serde(default)]
+    effect: Option<AbilityEffect>,
+    #[serde(default)]
+    script: Option<String>,
     #[serde(default)]
     heroes: Vec<HeroId>,
     #[serde(default)]
@@ -458,7 +525,10 @@ struct ItemCardFile {
     name: String,
     #[serde(default)]
     text: String,
-    effect: ItemEffect,
+    #[serde(default)]
+    effect: Option<ItemEffect>,
+    #[serde(default)]
+    script: Option<String>,
     #[serde(default)]
     reaction: bool,
     #[serde(default)]
@@ -477,6 +547,46 @@ struct EquipmentCardFile {
     heroes: Vec<HeroId>,
     #[serde(default)]
     limit: u32,
+}
+
+/// Reads a card file, compiling every card `script` into its rules.
+fn parse_card_file(cards_yaml: &str) -> Result<CardCatalogFile, GameError> {
+    let mut file: CardCatalogFile = serde_yaml::from_str(cards_yaml)
+        .map_err(|error| GameError::InvalidSetup(format!("invalid card YAML: {error}")))?;
+    let names: HashMap<String, HeroId> = file
+        .heroes
+        .iter()
+        .chain(&file.special_heroes)
+        .map(|hero| (hero.name.clone(), hero.id))
+        .collect();
+    let lookup = |name: &str| names.get(name).copied();
+    let invalid = |name: &str, problem: String| GameError::InvalidSetup(format!("{name}: {problem}"));
+    for hero in file.heroes.iter_mut().chain(&mut file.special_heroes) {
+        let compiled = card_script::hero_traits(&hero.script, &lookup)
+            .map_err(|problem| invalid(&hero.name, problem))?;
+        hero.traits.extend(compiled);
+    }
+    for card in &mut file.abilities {
+        card.effect = Some(match (card.effect.take(), &card.script) {
+            (Some(effect), None) => effect,
+            (None, Some(script)) => card_script::ability_effect(script, &lookup)
+                .map_err(|problem| invalid(&card.name, problem))?,
+            _ => return Err(invalid(&card.name, "needs either `effect` or `script`".into())),
+        });
+    }
+    for card in &mut file.items {
+        card.effect = Some(match (card.effect.take(), &card.script) {
+            (Some(effect), None) => effect,
+            (None, Some(script)) => {
+                let (effect, reaction) = card_script::item_effect(script)
+                    .map_err(|problem| invalid(&card.name, problem))?;
+                card.reaction = reaction;
+                effect
+            }
+            _ => return Err(invalid(&card.name, "needs either `effect` or `script`".into())),
+        });
+    }
+    Ok(file)
 }
 
 /// `decks.yaml`: the preset decks. Each entry is a [`DeckList`]; repeat a
@@ -538,8 +648,7 @@ pub struct CardCatalog {
 /// Parses a `cards.yaml` into its browsable catalog. Doesn't check for
 /// duplicate ids; building a game from the same file still catches those.
 pub fn catalog_from_yaml(cards_yaml: &str) -> Result<CardCatalog, GameError> {
-    let card_file: CardCatalogFile = serde_yaml::from_str(cards_yaml)
-        .map_err(|error| GameError::InvalidSetup(format!("invalid card YAML: {error}")))?;
+    let card_file = parse_card_file(cards_yaml)?;
     let mixed_cards = card_file
         .abilities
         .into_iter()
@@ -550,7 +659,7 @@ pub fn catalog_from_yaml(cards_yaml: &str) -> Result<CardCatalog, GameError> {
             text: card.text,
             kind: MixedCardKind::Ability {
                 genome_cost: card.genome_cost,
-                effect: card.effect,
+                effect: card.effect.expect("compiled on load"),
                 heroes: card.heroes,
             },
             limit: card.limit,
@@ -561,7 +670,7 @@ pub fn catalog_from_yaml(cards_yaml: &str) -> Result<CardCatalog, GameError> {
             name: card.name,
             text: card.text,
             kind: MixedCardKind::Item {
-                effect: card.effect,
+                effect: card.effect.expect("compiled on load"),
                 reaction: card.reaction,
             },
             limit: card.limit,
@@ -599,17 +708,28 @@ pub struct GameConfig {
     /// decks and seed, fed the same moves, stay identical — that is how
     /// online play keeps both players' tables in step. `None` is random.
     pub seed: Option<u64>,
+    /// The versioned rules played under; the `starting_*` fields above
+    /// override its opening numbers.
+    pub rules: Ruleset,
+}
+
+impl GameConfig {
+    /// A seeded game under a ruleset.
+    pub fn with_rules(rules: Ruleset, seed: Option<u64>) -> Self {
+        Self {
+            starting_supply: rules.starting_supply,
+            starting_hand_size: rules.starting_hand_size,
+            starting_hero_hand: rules.starting_hero_hand,
+            first_player: None,
+            seed,
+            rules,
+        }
+    }
 }
 
 impl Default for GameConfig {
     fn default() -> Self {
-        Self {
-            starting_supply: 10,
-            starting_hand_size: 4,
-            starting_hero_hand: 3,
-            first_player: None,
-            seed: None,
-        }
+        Self::with_rules(Ruleset::V1, None)
     }
 }
 
@@ -835,6 +955,12 @@ struct HeroInstance {
     ally_down_gain: i32,
     /// Abilities used since this hero's owner last prepared.
     used_abilities: Vec<String>,
+    /// Hasn't attacked normally since entering play or being revived.
+    fresh: bool,
+    /// Defense-lowering effects on it: their source and last turn.
+    weakened: Vec<(u32, u32)>,
+    /// Down only until this turn ends.
+    stunned_turn: Option<u32>,
 }
 
 impl HeroInstance {
@@ -862,6 +988,9 @@ impl HeroInstance {
             modifiers: Vec::new(),
             ally_down_gain: 0,
             used_abilities: Vec::new(),
+            fresh: true,
+            weakened: Vec::new(),
+            stunned_turn: None,
         }
     }
 
@@ -928,6 +1057,13 @@ impl HeroInstance {
 
 #[derive(Debug, Clone)]
 struct Player {
+    /// Heroes whose amber heart has already been spent.
+    hearts_used: HashSet<HeroId>,
+    /// How many times each hero has been revived.
+    revivals: HashMap<HeroId, u8>,
+    /// Brought back to the hero hand; their revival effects apply when
+    /// they are summoned again.
+    returned: HashSet<HeroId>,
     /// Shuffled; the last element is the top card.
     hero_deck: Vec<HeroDefinition>,
     hero_hand: Vec<HeroDefinition>,
@@ -969,6 +1105,9 @@ impl Player {
             heroes.into_iter().partition(|hero| hero.id == commander);
         hero_deck.shuffle(rng);
         let mut player = Self {
+            hearts_used: HashSet::new(),
+            revivals: HashMap::new(),
+            returned: HashSet::new(),
             hero_deck,
             hero_hand: Vec::new(),
             special_reserve: special_heroes
@@ -1089,6 +1228,11 @@ struct AttackSpec {
     all_targets: bool,
     purge: bool,
     discard_equipment: bool,
+    /// An ability-card attack rather than a normal one.
+    ability: bool,
+    /// Defense the card takes off the target, and the card's id.
+    weaken: u8,
+    source_card: CardId,
 }
 
 impl AttackSpec {
@@ -1102,8 +1246,13 @@ impl AttackSpec {
                 all_targets,
                 purge,
                 discard_equipment,
+                weaken,
+                ..
             } => Some(Self {
                 bonus: power,
+                ability: true,
+                weaken,
+                source_card: 0,
                 reaches_support,
                 unblockable,
                 extra_targets,
@@ -1181,6 +1330,7 @@ pub struct Game {
     /// is sealed or is purged.
     duels: Vec<(HeroId, HeroId)>,
     opening_roll: [u8; 2],
+    rules: Ruleset,
     /// Every random choice comes from here, so a seed replays exactly.
     rng: StdRng,
 }
@@ -1221,8 +1371,7 @@ impl Game {
         decks: [DeckList; 2],
         config: GameConfig,
     ) -> Result<Self, GameError> {
-        let card_file: CardCatalogFile = serde_yaml::from_str(cards_yaml)
-            .map_err(|error| GameError::InvalidSetup(format!("invalid card YAML: {error}")))?;
+        let card_file = parse_card_file(cards_yaml)?;
 
         let mut hero_ids = HashSet::new();
         let mut heroes_by_id = HashMap::new();
@@ -1245,7 +1394,7 @@ impl Game {
                     text: card.text,
                     kind: MixedCardKind::Ability {
                         genome_cost: card.genome_cost,
-                        effect: card.effect,
+                        effect: card.effect.expect("compiled on load"),
                         heroes: card.heroes,
                     },
                     limit: card.limit,
@@ -1261,7 +1410,7 @@ impl Game {
                     name: card.name,
                     text: card.text,
                     kind: MixedCardKind::Item {
-                        effect: card.effect,
+                        effect: card.effect.expect("compiled on load"),
                         reaction: card.reaction,
                     },
                     limit: card.limit,
@@ -1331,6 +1480,7 @@ impl Game {
             attacks_locked_turn: None,
             duels: Vec::new(),
             opening_roll,
+            rules: config.rules,
             rng,
         };
         game.prepare_active_player();
@@ -1339,6 +1489,11 @@ impl Game {
 
     pub fn phase(&self) -> Phase {
         self.phase
+    }
+
+    /// The versioned rules this game is played under.
+    pub fn rules(&self) -> Ruleset {
+        self.rules
     }
     pub fn active_player(&self) -> PlayerId {
         self.active_player
@@ -1488,7 +1643,7 @@ impl Game {
             defender: 1 - attack.player,
             attacker: attack.attacker,
             target: attack.target,
-            strength: self.attack_of(attack.player, attacker) + attack.spec.bonus as u16,
+            strength: self.strike_strength(&attack, attacker),
             taunted: attack.taunted,
             unblockable: attack.spec.unblockable || attacker.definition.is_unavoidable(),
         })
@@ -1509,7 +1664,7 @@ impl Game {
     pub fn can_draw_hero(&self, player: PlayerId) -> bool {
         self.players
             .get(player)
-            .is_some_and(|state| !state.hero_deck.is_empty() && state.supply >= HERO_DRAW_COST)
+            .is_some_and(|state| !state.hero_deck.is_empty() && state.supply >= self.rules.hero_draw_cost)
     }
 
     pub fn advance_phase(&mut self) -> Result<(), GameError> {
@@ -1560,15 +1715,15 @@ impl Game {
                     if state.hero_deck.is_empty() {
                         return Err(GameError::NothingToDraw);
                     }
-                    if state.supply < HERO_DRAW_COST {
+                    if state.supply < self.rules.hero_draw_cost {
                         return Err(GameError::InsufficientSupply);
                     }
-                    state.supply -= HERO_DRAW_COST;
+                    state.supply -= self.rules.hero_draw_cost;
                     let hero = state.draw_hero().expect("hero deck was checked");
                     self.events.push(GameEvent::HeroDrawn { player, hero });
                 }
             }
-            if self.players[player].hand.len() > MAX_HAND_SIZE {
+            if self.players[player].hand.len() > self.rules.max_hand_size {
                 self.players[player].hand_discard_pending = true;
                 return Ok(());
             }
@@ -1589,7 +1744,7 @@ impl Game {
             return Err(GameError::AwaitingResponse);
         }
         let state = &mut self.players[player];
-        if state.hand.len() <= MAX_HAND_SIZE {
+        if state.hand.len() <= self.rules.max_hand_size {
             return Err(GameError::HandWithinLimit);
         }
         let index = state
@@ -1607,7 +1762,16 @@ impl Game {
     }
 
     fn start_next_turn(&mut self) {
+        self.evolve_heroes(self.active_player);
+        if self.phase == Phase::GameOver {
+            return;
+        }
         let ending = self.turn;
+        for hero in self.players.iter_mut().flat_map(|p| p.field.iter_mut()) {
+            if hero.stunned_turn.take() == Some(ending) && hero.is_down() && !hero.sealed {
+                hero.status = HeroStatus::Active;
+            }
+        }
         for hero in self.players.iter_mut().flat_map(|p| p.field.iter_mut()) {
             hero.modifiers
                 .retain(|(_, _, last_turn)| last_turn.is_none_or(|last| last > ending));
@@ -1666,6 +1830,9 @@ impl Game {
             role,
         });
         self.summon_companions(player, hero_id);
+        if self.players[player].returned.remove(&hero_id) {
+            self.on_revived(player, hero_id);
+        }
         Ok(())
     }
 
@@ -1754,7 +1921,7 @@ impl Game {
         };
         state.commander.is_some()
             && state.frontline_count() == 0
-            && (!state.can_summon_any() || state.turns_taken > COMMANDER_GRACE_TURNS)
+            && (!state.can_summon_any() || state.turns_taken > self.rules.commander_grace_turns)
     }
 
     /// Specials listed in a `summon_with` trait enter alongside the hero.
@@ -1913,7 +2080,25 @@ impl Game {
         self.after_attack(&attack);
     }
 
+    /// The strength a pending attack lands with.
+    fn strike_strength(&self, attack: &PendingAttack, attacker: &HeroInstance) -> u16 {
+        let mut strength = self.attack_of(attack.player, attacker) + attack.spec.bonus as u16;
+        if !attack.spec.ability && attacker.fresh && attacker.status == HeroStatus::Active {
+            for t in &attacker.definition.traits {
+                if let HeroTrait::FirstStrike { attack } = t {
+                    strength += (*attack).max(0) as u16;
+                }
+            }
+        }
+        strength
+    }
+
     fn after_attack(&mut self, attack: &PendingAttack) {
+        if !attack.spec.ability
+            && let Some(hero) = self.players[attack.player].hero_mut(attack.attacker)
+        {
+            hero.fresh = false;
+        }
         if attack.spec.discard_equipment
             && let Some(hero) = self.players[attack.player].hero_mut(attack.attacker)
         {
@@ -2051,10 +2236,10 @@ impl Game {
         let Some(attacker_hero) = self.players[player].hero(attacker) else {
             return Ok(());
         };
-        let strength = self.attack_of(player, attacker_hero) + spec.bonus as u16;
+        let strength = self.strike_strength(&attack, attacker_hero);
         let allow_reactions = !(spec.unblockable || attacker_hero.definition.is_unavoidable());
         let splash = self.splash_targets(defender, target, &spec);
-        self.resolve_hit(player, attacker, target, strength, spec.purge, allow_reactions)?;
+        self.resolve_hit(player, attacker, target, strength, spec, allow_reactions)?;
         for extra in splash {
             if self.phase == Phase::GameOver {
                 break;
@@ -2063,7 +2248,7 @@ impl Game {
                 hero.status != HeroStatus::Purged && hero.protected_turn != Some(self.turn)
             });
             if hittable {
-                self.resolve_hit(player, attacker, extra, strength, spec.purge, allow_reactions)?;
+                self.resolve_hit(player, attacker, extra, strength, spec, allow_reactions)?;
             }
         }
         self.after_attack(&attack);
@@ -2115,14 +2300,14 @@ impl Game {
         attacker_id: HeroId,
         target_id: HeroId,
         strength: u16,
-        purge: bool,
+        spec: AttackSpec,
         allow_reactions: bool,
     ) -> Result<(), GameError> {
         let opponent = 1 - player;
+        let purge = spec.purge;
         let Some(target) = self.players[opponent].hero(target_id) else {
             return Ok(());
         };
-        let defense = self.defense_of(opponent, target);
         let status = target.status;
         self.events.push(GameEvent::Attack {
             player,
@@ -2136,6 +2321,40 @@ impl Game {
         {
             return Ok(());
         }
+        let attacker = self.players[player].hero(attacker_id);
+        let wins_ties = attacker.is_some_and(|hero| {
+            hero.definition
+                .has_trait(|t| matches!(t, HeroTrait::WinsTies))
+        });
+        let mut weakenings: Vec<(u32, i32)> = attacker
+            .into_iter()
+            .flat_map(|hero| {
+                hero.definition.traits.iter().filter_map(move |t| match t {
+                    HeroTrait::WeakenTarget { defense } => Some((hero.id(), *defense as i32)),
+                    _ => None,
+                })
+            })
+            .collect();
+        if spec.weaken > 0 {
+            weakenings.push((spec.source_card, spec.weaken as i32));
+        }
+        if status == HeroStatus::Active {
+            self.weaken(opponent, target_id, &weakenings);
+        }
+        let defense = self.players[opponent].hero(target_id).map_or(0, |target| {
+            let versus: i16 = target
+                .definition
+                .traits
+                .iter()
+                .map(|t| match t {
+                    HeroTrait::DefenseVsNormal { amount } if !spec.ability => *amount as i16,
+                    HeroTrait::DefenseVsAbility { amount } if spec.ability => *amount as i16,
+                    _ => 0,
+                })
+                .sum();
+            self.defense_of(opponent, target)
+                .saturating_add_signed(versus)
+        });
         match status {
             HeroStatus::Down | HeroStatus::DownUntilPreparation => {
                 self.purge_hero(opponent, target_id)?;
@@ -2152,7 +2371,9 @@ impl Game {
             }
             HeroStatus::Active if strength == defense => {
                 self.set_hero_down(opponent, target_id, HeroStatus::DownUntilPreparation)?;
-                self.set_hero_down(player, attacker_id, HeroStatus::DownUntilPreparation)?;
+                if !wins_ties {
+                    self.set_hero_down(player, attacker_id, HeroStatus::DownUntilPreparation)?;
+                }
             }
             HeroStatus::Active => {}
         }
@@ -2268,6 +2489,20 @@ impl Game {
                         defense += *per_defense as i16 * count;
                     }
                 }
+                HeroTrait::PerOtherRaceAttack { race, amount, max } => {
+                    let others = self.other_allies(player, hero.id(), race) as i16;
+                    attack += (*amount as i16 * others).min(*max as i16);
+                }
+                HeroTrait::ReviveGrowth {
+                    attack: per_attack,
+                    defense: per_defense,
+                    times,
+                } => {
+                    let revived = state.revivals.get(&hero.id()).copied().unwrap_or(0);
+                    let counted = revived.min(*times) as i16;
+                    attack += *per_attack as i16 * counted;
+                    defense += *per_defense as i16 * counted;
+                }
                 _ => {}
             }
         }
@@ -2284,11 +2519,95 @@ impl Game {
                     HeroTrait::ClassDefenseAura { class, amount } if hero.definition.class == *class => {
                         defense += *amount as i16;
                     }
+                    HeroTrait::OthersDefenseAura { race, amount }
+                        if ally.id() != hero.id() && hero.definition.race == *race =>
+                    {
+                        defense += *amount as i16;
+                    }
                     _ => {}
                 }
             }
         }
         (attack, defense)
+    }
+
+    /// Active friendly heroes of `race`, not counting `except`.
+    fn other_allies(&self, player: PlayerId, except: HeroId, race: &str) -> usize {
+        self.players[player]
+            .field
+            .iter()
+            .filter(|ally| {
+                ally.id() != except
+                    && ally.status == HeroStatus::Active
+                    && ally.definition.race == race
+            })
+            .count()
+    }
+
+    /// Lowers a hero's defense until the attacker's next preparation, once
+    /// per source.
+    fn weaken(&mut self, player: PlayerId, hero_id: HeroId, sources: &[(u32, i32)]) {
+        let turn = self.turn;
+        let Some(hero) = self.players[player].hero_mut(hero_id) else {
+            return;
+        };
+        for &(source, amount) in sources {
+            let active = hero
+                .weakened
+                .iter()
+                .any(|&(by, last)| by == source && last >= turn);
+            if !active {
+                hero.weakened.push((source, turn + 1));
+                hero.modifiers.push((Stat::Defense, -amount, Some(turn + 1)));
+            }
+        }
+    }
+
+    /// Effects of a hero coming back: from the Purgatórium or from Down.
+    fn on_revived(&mut self, player: PlayerId, hero_id: HeroId) {
+        let turn = self.turn;
+        // "Until the owner's next preparation".
+        let last = if self.active_player == player { turn + 1 } else { turn };
+        let state = &mut self.players[player];
+        let count = state.revivals.entry(hero_id).or_insert(0);
+        *count = count.saturating_add(1);
+        let Some(hero) = state.hero_mut(hero_id) else {
+            return;
+        };
+        hero.fresh = true;
+        let defense: i32 = hero
+            .definition
+            .traits
+            .iter()
+            .map(|t| match t {
+                HeroTrait::ReviveDefense { amount } => *amount as i32,
+                _ => 0,
+            })
+            .sum();
+        if defense != 0 {
+            hero.modifiers.push((Stat::Defense, defense, Some(last)));
+        }
+    }
+
+    /// Turns the owner's heroes with a next form into it, one step each.
+    fn evolve_heroes(&mut self, player: PlayerId) {
+        let due: Vec<(HeroId, HeroId, Role)> = self.players[player]
+            .field
+            .iter()
+            .filter(|hero| hero.status == HeroStatus::Active)
+            .filter_map(|hero| {
+                hero.definition.traits.iter().find_map(|t| match t {
+                    HeroTrait::EvolvesAtTurnEnd { into } => Some((hero.id(), *into, hero.role)),
+                    _ => None,
+                })
+            })
+            .collect();
+        for (from, into, role) in due {
+            if self.players[player].special_reserve.contains_key(&into) {
+                // Same zone as before, so there is always room.
+                let _ = self.summon_special(player, into, role, from);
+            }
+        }
     }
 
     fn attack_of(&self, player: PlayerId, hero: &HeroInstance) -> u16 {
@@ -2421,7 +2740,11 @@ impl Game {
                 }
             }
             AbilityEffect::ResurrectHero => {
-                if !state.purgatory.iter().any(|hero| hero.id != state.commander_id) {
+                if !state
+                    .purgatory
+                    .iter()
+                    .any(|hero| can_return(hero, state.commander_id))
+                {
                     return Err(GameError::InvalidTarget);
                 }
             }
@@ -2446,6 +2769,29 @@ impl Game {
                     }
                 }
             }
+            AbilityEffect::Fortify { .. } => {
+                let attack = self.pending_attack.expect("response was checked");
+                if attack.target != source_id {
+                    return Err(GameError::InvalidTarget);
+                }
+            }
+            AbilityEffect::ShieldHeart => {
+                let attack = self.pending_attack.expect("response was checked");
+                let heart = state.hero(attack.target).is_some_and(|hero| {
+                    hero.definition
+                        .has_trait(|t| matches!(t, HeroTrait::AmberHeart { .. }))
+                });
+                if !heart {
+                    return Err(GameError::InvalidTarget);
+                }
+                if attack.spec.unblockable
+                    || enemy
+                        .hero(attack.attacker)
+                        .is_some_and(|hero| hero.definition.is_unavoidable())
+                {
+                    return Err(GameError::Unblockable);
+                }
+            }
             AbilityEffect::GenerateSupply { .. }
             | AbilityEffect::Buff { .. }
             | AbilityEffect::Manual => {}
@@ -2463,13 +2809,21 @@ impl Game {
             .position(|card| card.id == card_id)
             .expect("card was checked");
         let card = state.hand.remove(index);
+        let catalog_id = card.catalog_id;
         state.discard.push(card);
         self.events.push(GameEvent::CardPlayed {
             player,
             card: card_id,
         });
         match effect {
-            AbilityEffect::Attack { .. } => {
+            AbilityEffect::Attack { ref per_ally, .. } => {
+                let mut spec = AttackSpec::from_effect(&effect).expect("effect is an attack");
+                spec.source_card = catalog_id;
+                if let Some(scaling) = per_ally {
+                    let others = self.other_allies(player, source_id, &scaling.race);
+                    let extra = (scaling.amount as usize * others).min(scaling.max as usize);
+                    spec.bonus = spec.bonus.saturating_add(extra as u8);
+                }
                 let source = self.players[player]
                     .hero_mut(source_id)
                     .expect("source was checked");
@@ -2479,7 +2833,7 @@ impl Game {
                     player,
                     attacker: source_id,
                     target: target_id.expect("attack target was checked"),
-                    spec: AttackSpec::from_effect(&effect).expect("effect is an attack"),
+                    spec,
                     taunted: false,
                 })?;
             }
@@ -2546,11 +2900,12 @@ impl Game {
                 let index = state
                     .purgatory
                     .iter()
-                    .rposition(|hero| hero.id != commander)
+                    .rposition(|hero| can_return(hero, commander))
                     .expect("purgatory was checked");
                 let hero = state.purgatory.remove(index);
                 let id = hero.id;
                 state.hero_hand.push(hero);
+                state.returned.insert(id);
                 self.events.push(GameEvent::HeroReturned { player, hero: id });
             }
             AbilityEffect::Sacrifice { .. } => {
@@ -2569,6 +2924,22 @@ impl Game {
                     source.modifiers.push((Stat::Attack, attack_gain, None));
                     source.modifiers.push((Stat::Defense, defense_gain, None));
                 }
+            }
+            AbilityEffect::Fortify { defense } => {
+                let turn = self.turn;
+                let source = self.players[player]
+                    .hero_mut(source_id)
+                    .expect("source was checked");
+                source.modifiers.push((Stat::Defense, defense as i32, Some(turn)));
+                self.continue_response()?;
+            }
+            AbilityEffect::ShieldHeart => {
+                let target = self.pending_attack.expect("response was checked").target;
+                let turn = self.turn;
+                if let Some(heart) = self.players[player].hero_mut(target) {
+                    heart.protected_turn = Some(turn);
+                }
+                self.continue_response()?;
             }
             AbilityEffect::Manual => {}
         }
@@ -3036,19 +3407,38 @@ impl Game {
     }
 
     /// Moves every purged hero off the field into the Purgatórium, and ends
-    /// the game if one of them is the commander (rulebook §1, §12).
+    /// the game if one of them is the commander (rulebook §1, §12). A hero
+    /// with an unspent amber heart comes straight back instead.
     fn sweep_purgatory(&mut self, player: PlayerId) {
-        let state = &mut self.players[player];
-        let (purged, remaining): (Vec<_>, Vec<_>) = std::mem::take(&mut state.field)
-            .into_iter()
-            .partition(|hero| hero.status == HeroStatus::Purged);
-        state.field = remaining;
-        let commander_lost = purged
+        let mut commander_lost = false;
+        while let Some(index) = self.players[player]
+            .field
             .iter()
-            .any(|hero| hero.definition.id == state.commander_id);
-        state
-            .purgatory
-            .extend(purged.into_iter().map(|hero| hero.definition));
+            .position(|hero| hero.status == HeroStatus::Purged)
+        {
+            let hero = self.players[player].field.remove(index);
+            if let Some(heart) = self.heart_for(player, &hero) {
+                self.raise_with_heart(player, hero, heart);
+                continue;
+            }
+            let state = &mut self.players[player];
+            commander_lost |= hero.id() == state.commander_id;
+            let linked = hero.definition.traits.iter().find_map(|t| match t {
+                HeroTrait::AmberHeart { of } => Some(*of),
+                _ => None,
+            });
+            state.purgatory.push(hero.definition);
+            // The heart's hero dies with it; the next pass collects it.
+            if let Some(of) = linked
+                && let Some(bound) = state.hero_mut(of)
+            {
+                bound.status = HeroStatus::Purged;
+                let name = bound.definition.name.clone();
+                self.apply_ally_down_growth(player, of, &name);
+                self.events.push(GameEvent::HeroPurged { player, hero: of });
+                self.clear_duels_for(of);
+            }
+        }
         if commander_lost && self.phase != Phase::GameOver {
             self.winner = Some(1 - player);
             self.phase = Phase::GameOver;
@@ -3056,6 +3446,48 @@ impl Game {
             self.events.push(GameEvent::GameWon { player: 1 - player });
             self.events.push(GameEvent::PhaseChanged(Phase::GameOver));
         }
+    }
+
+    /// The amber heart that would bring back `hero`, which has just left
+    /// the field: unspent, still in the special deck, with room for both.
+    fn heart_for(&self, player: PlayerId, hero: &HeroInstance) -> Option<HeroId> {
+        let state = &self.players[player];
+        let heart = hero.definition.traits.iter().find_map(|t| match t {
+            HeroTrait::HeartOnFirstDeath { heart } => Some(*heart),
+            _ => None,
+        })?;
+        let needed = if hero.role.is_frontline() { 1 } else { 2 };
+        (!state.hearts_used.contains(&hero.id())
+            && state.special_reserve.contains_key(&heart)
+            && state.zone_len(Role::Support) + needed <= ZONE_CAPACITY)
+            .then_some(heart)
+    }
+
+    /// Summons the heart to the support zone, and the hero back where it
+    /// stood, fresh and active.
+    fn raise_with_heart(&mut self, player: PlayerId, hero: HeroInstance, heart: HeroId) {
+        let turn = self.turn;
+        let id = hero.id();
+        let state = &mut self.players[player];
+        state.hearts_used.insert(id);
+        let definition = state
+            .special_reserve
+            .remove(&heart)
+            .expect("heart was checked");
+        state
+            .field
+            .push(HeroInstance::new(definition, Role::Support, 0, turn));
+        state
+            .field
+            .push(HeroInstance::new(hero.definition, hero.role, hero.slot, turn));
+        self.events.push(GameEvent::HeroSummoned {
+            player,
+            hero: heart,
+            role: Role::Support,
+        });
+        self.events
+            .push(GameEvent::HeroRecovered { player, hero: id });
+        self.on_revived(player, id);
     }
 
     fn restore_genome(
@@ -3085,10 +3517,12 @@ impl Game {
             return Err(GameError::HeroUnavailable);
         }
         hero.status = HeroStatus::Active;
+        hero.stunned_turn = None;
         self.events.push(GameEvent::HeroRecovered {
             player,
             hero: hero_id,
         });
+        self.on_revived(player, hero_id);
         Ok(())
     }
 
@@ -3379,6 +3813,75 @@ impl Game {
         Ok(())
     }
 
+    /// Once each of its owner's turns, a hero with an enemy-targeting power
+    /// disables or downs an enemy hero.
+    pub fn use_hero_power(
+        &mut self,
+        player: PlayerId,
+        hero_id: HeroId,
+        target_id: HeroId,
+    ) -> Result<(), GameError> {
+        self.ensure_action(player, &[Phase::Main, Phase::Combat])?;
+        let hero = self.players[player]
+            .hero(hero_id)
+            .ok_or(GameError::UnknownHero(hero_id))?;
+        if hero.status != HeroStatus::Active {
+            return Err(GameError::HeroUnavailable);
+        }
+        if hero.role_changed {
+            return Err(GameError::HeroActed);
+        }
+        let down = hero
+            .definition
+            .has_trait(|t| matches!(t, HeroTrait::DownEnemyPerTurn));
+        if !down
+            && !hero
+                .definition
+                .has_trait(|t| matches!(t, HeroTrait::DisableEnemyPerTurn))
+        {
+            return Err(GameError::AbilityNotActivatable);
+        }
+        if hero.used_abilities.iter().any(|id| id == HERO_POWER) {
+            return Err(GameError::AbilityAlreadyUsed);
+        }
+        let enemy = 1 - player;
+        let status = self.players[enemy]
+            .hero(target_id)
+            .ok_or(GameError::InvalidTarget)?
+            .status;
+        if status == HeroStatus::Purged || (down && status != HeroStatus::Active) {
+            return Err(GameError::InvalidTarget);
+        }
+        let hero = self.players[player]
+            .hero_mut(hero_id)
+            .expect("hero was checked");
+        hero.acted = true;
+        hero.used_abilities.push(HERO_POWER.to_string());
+        self.events.push(GameEvent::HeroAbilityUsed {
+            player,
+            hero: hero_id,
+            ability: HERO_POWER.to_string(),
+        });
+        let turn = self.turn;
+        if down {
+            self.set_hero_down(enemy, target_id, HeroStatus::Down)?;
+            if let Some(target) = self.players[enemy].hero_mut(target_id) {
+                target.stunned_turn = Some(turn);
+            }
+        } else if let Some(target) = self.players[enemy].hero_mut(target_id) {
+            let until = turn + 1;
+            target.disabled_until = Some(target.disabled_until.map_or(until, |old| old.max(until)));
+        }
+        Ok(())
+    }
+
+    /// Whether the hero's once-a-turn power has a target right now.
+    pub fn can_use_hero_power(&self, player: PlayerId, hero: HeroId) -> bool {
+        self.field_ids(1 - player)
+            .into_iter()
+            .any(|target| self.can_perform(player, Action::HeroPower { hero, target }))
+    }
+
     /// Runs the first unused attack reaction of the attacked hero. Returns
     /// whether the attack was dodged.
     fn react_to_attack(
@@ -3541,7 +4044,7 @@ impl Game {
         if !phases.contains(&self.phase) {
             return Err(GameError::WrongPhase);
         }
-        if self.players[player].hand.len() > MAX_HAND_SIZE {
+        if self.players[player].hand.len() > self.rules.max_hand_size {
             return Err(GameError::HandOverLimit);
         }
         Ok(())
@@ -3679,6 +4182,11 @@ pub enum Action {
         hero: HeroId,
         card: CardId,
     },
+    /// A hero's once-a-turn power against an enemy hero.
+    HeroPower {
+        hero: HeroId,
+        target: HeroId,
+    },
 }
 
 /// Uniform action dispatch plus availability queries. Availability checks
@@ -3716,6 +4224,7 @@ impl Game {
             Action::EndTurn { draw } => self.end_turn(player, draw),
             Action::DiscardCard { card } => self.discard_excess_card(player, card),
             Action::SearchEquipment { hero, card } => self.search_equipment(player, hero, card),
+            Action::HeroPower { hero, target } => self.use_hero_power(player, hero, target),
         }
     }
 
@@ -3927,6 +4436,7 @@ impl Game {
         self.players[player].field.iter().any(|hero| {
             (0..hero.definition.abilities.len())
                 .any(|index| self.can_use_hero_ability(player, hero.id(), index))
+                || self.can_use_hero_power(player, hero.id())
         })
     }
 
@@ -3942,7 +4452,7 @@ impl Game {
         }
         let player = self.active_player;
         let state = &self.players[player];
-        if state.hand.len() > MAX_HAND_SIZE {
+        if state.hand.len() > self.rules.max_hand_size {
             return true;
         }
         match self.phase {
@@ -4013,6 +4523,12 @@ impl Game {
             .find(|card| card.id == card_id)
             .cloned()
     }
+}
+
+/// Whether a fallen hero may be brought back to the hand: not the
+/// commander, and not an amber heart.
+fn can_return(hero: &HeroDefinition, commander: HeroId) -> bool {
+    hero.id != commander && !hero.has_trait(|t| matches!(t, HeroTrait::AmberHeart { .. }))
 }
 
 fn insert_catalog_card(
