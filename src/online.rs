@@ -9,6 +9,7 @@ use gemknight::game::{DeckList, Move};
 use gemknight_api::{
     AuthResponse, Credentials, DeckChoiceBody, DeckId, ErrorBody, GameData, MatchId, MatchInfo,
     MatchRecorded, MatchReport, MatchUpdate, MoveAccepted, MovePost, OpenMatch, SavedDeck,
+    UserProfile,
 };
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -63,6 +64,12 @@ impl Client {
     /// first: the demo library.
     pub async fn demos(&self, token: &str) -> Result<Vec<MatchInfo>, String> {
         self.json(self.http.get(self.url("/api/demos")).bearer_auth(token))
+            .await
+    }
+
+    /// The profile behind a saved session token (used to restore a login).
+    pub async fn me(&self, token: &str) -> Result<UserProfile, String> {
+        self.json(self.http.get(self.url("/api/me")).bearer_auth(token))
             .await
     }
 

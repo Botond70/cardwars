@@ -32,7 +32,7 @@ serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
 tokio = { version = "1", features = ["time"], optional = true }
 gloo-timers = { version = "0.3", features = ["futures"], optional = true }
-web-sys = { version = "0.3", features = ["Location", "Window"], optional = true }
+web-sys = { version = "0.3", features = ["Location", "Window", "Storage"], optional = true }
 
 # rand needs the browser's crypto source on wasm.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

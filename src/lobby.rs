@@ -419,6 +419,43 @@ pub fn Lobby(
     }
 }
 
+/// "Keep me logged in": the session token is kept in the browser's local
+/// storage, one slot per seat panel. The server expires tokens by itself.
+#[cfg(feature = "web")]
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
+
+fn saved_token(key: &str) -> Option<String> {
+    #[cfg(feature = "web")]
+    {
+        return storage()?.get_item(key).ok()?.filter(|token| !token.is_empty());
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        let _ = key;
+        None
+    }
+}
+
+fn save_token(key: &str, token: &str) {
+    #[cfg(feature = "web")]
+    if let Some(storage) = storage() {
+        let _ = storage.set_item(key, token);
+    }
+    #[cfg(not(feature = "web"))]
+    let _ = (key, token);
+}
+
+fn forget_token(key: &str) {
+    #[cfg(feature = "web")]
+    if let Some(storage) = storage() {
+        let _ = storage.remove_item(key);
+    }
+    #[cfg(not(feature = "web"))]
+    let _ = key;
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum FormMode {
     Login,
@@ -443,8 +480,48 @@ fn SeatPanel(
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let seat = seats.read()[index].clone();
+    let storage_key = format!("gemknight-token-{}", label.to_lowercase().replace(' ', "-"));
+    let mut keep = use_signal(|| false);
+
+    // Restore a remembered login once, when the panel first appears.
+    {
+        let client = client.clone();
+        let storage_key = storage_key.clone();
+        use_hook(move || {
+            let Some(token) = saved_token(&storage_key) else {
+                return;
+            };
+            if seats.peek()[index].account.is_some() {
+                return;
+            }
+            spawn(async move {
+                match client.me(&token).await {
+                    Ok(user) => {
+                        if seats.peek()[index].account.is_some()
+                            || seats.peek()[1 - index].user_id() == Some(user.id)
+                        {
+                            return;
+                        }
+                        let decks = client.decks(&token).await.unwrap_or_default();
+                        keep.set(true);
+                        let mut all = seats.write();
+                        all[index].account = Some(Account::User {
+                            token,
+                            profile: user,
+                            decks,
+                        });
+                        all[index].deck.get_or_insert(DeckChoice::Preset(index));
+                    }
+                    // Keep the token when the server merely can't be reached.
+                    Err(problem) if problem.starts_with("Can't reach") => {}
+                    Err(_) => forget_token(&storage_key),
+                }
+            });
+        });
+    }
 
     let submit = {
+        let storage_key = storage_key.clone();
         let client = client.clone();
         move || {
             if *busy.peek() {
@@ -465,6 +542,7 @@ fn SeatPanel(
                 }
             }
             let client = client.clone();
+            let storage_key = storage_key.clone();
             busy.set(true);
             error.set(None);
             spawn(async move {
@@ -480,6 +558,11 @@ fn SeatPanel(
                             let _ = client.logout(&token).await;
                             Err(format!("{} is already in the other seat.", user.username))
                         } else {
+                            if *keep.peek() {
+                                save_token(&storage_key, &token);
+                            } else {
+                                forget_token(&storage_key);
+                            }
                             // A deck list failure isn't fatal: presets still work.
                             let decks = client.decks(&token).await.unwrap_or_default();
                             Ok(Account::User {
@@ -508,7 +591,9 @@ fn SeatPanel(
 
     let leave = {
         let client = client.clone();
+        let storage_key = storage_key.clone();
         move |_| {
+            forget_token(&storage_key);
             let token = seats.peek()[index].token();
             seats.write()[index] = Seat::default();
             if let Some(token) = token {
@@ -630,6 +715,14 @@ fn SeatPanel(
                                     },
                                 }
                             }
+                        }
+                        label { class: "seat-keep",
+                            input {
+                                r#type: "checkbox",
+                                checked: keep(),
+                                onchange: move |event| keep.set(event.checked()),
+                            }
+                            span { "KEEP ME LOGGED IN" }
                         }
                         button {
                             class: "seat-button",

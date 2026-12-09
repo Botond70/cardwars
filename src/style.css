@@ -467,6 +467,8 @@ button { font: inherit; }
 .seat-field { display: flex; flex-direction: column; gap: 4px; }
 .seat-field span { color: var(--muted); font: 500 8px var(--mono); letter-spacing: 1px; }
 .seat-field input, .seat-field select { padding: 8px 10px; border: 1px solid rgba(211,182,117,.25); border-radius: 2px; background: #0e1712; color: #f1ecdf; font: 14px 'DM Sans', sans-serif; }
+.seat-keep { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.seat-keep span { color: var(--muted); font: 500 8px var(--mono); letter-spacing: 1px; }
 .seat-field input:focus, .seat-field select:focus { outline: none; border-color: var(--brass); }
 .seat-button { padding: 9px; border: 1px solid rgba(211,182,117,.55); background: rgba(211,182,117,.16); color: var(--brass); font: 500 10px var(--mono); letter-spacing: 1px; cursor: pointer; }
 .seat-button:hover:not(:disabled) { background: rgba(211,182,117,.28); }
