@@ -4260,7 +4260,7 @@ impl Game {
     }
 
     /// Every action that could use the given hand card.
-    fn card_actions(&self, player: PlayerId, card_id: CardId) -> Vec<Action> {
+    pub(crate) fn card_actions(&self, player: PlayerId, card_id: CardId) -> Vec<Action> {
         let Some(card) = self
             .players
             .get(player)

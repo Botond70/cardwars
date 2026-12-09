@@ -1,6 +1,7 @@
 use rand::seq::SliceRandom;
 
 pub mod ability_text;
+pub mod bot;
 pub mod card_set;
 pub mod card_script;
 pub mod game;

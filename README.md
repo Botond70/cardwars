@@ -37,6 +37,13 @@ It listens on `127.0.0.1:3000` and keeps users, sessions, custom decks and match
 
 In the lobby each seat logs in, registers or plays as a guest, then picks a deck: the presets from `data/decks.yaml`, or the player's own decks saved on the server (`POST /api/decks`; there is no deck editor yet). When a game between two logged-in players ends, the result is recorded for both and their win/loss records update. Guest games aren't recorded.
 
+### Playing against the bot
+
+In the hot-seat lobby, choose **Play against the bot** in seat 2 and pick
+its deck. The bot (`src/bot.rs`) tries every legal action on a copy of the
+game and takes the one that leaves the best board; it doesn't plan further
+ahead, and it never looks at your hand. Bot games aren't recorded.
+
 ### Online matches
 
 Switch the lobby to **Online** to play someone on another computer. Log in, pick a deck, then **Open a match** and wait, or **Join** one from the open list. Your unfinished matches are listed under *games in progress*, so leaving with **⌂ Lobby** loses nothing; **⚑ Forfeit** gives the match away.
