@@ -81,15 +81,22 @@ impl Seat {
         }
     }
 
-    /// Decks this seat can choose: the presets, then the user's own.
-    fn deck_options(&self, presets: &[DeckList]) -> Vec<(DeckChoice, String)> {
+    /// Decks this seat can choose: the presets, then the user's own. The bot
+    /// has no decks of its own; it plays the presets or the `lent` decks of
+    /// the player it faces.
+    fn deck_options(&self, presets: &[DeckList], lent: &[SavedDeck]) -> Vec<(DeckChoice, String)> {
         let mut options: Vec<_> = presets
             .iter()
             .enumerate()
             .map(|(index, deck)| (DeckChoice::Preset(index), deck.name.clone()))
             .collect();
-        if let Some(Account::User { decks, .. }) = &self.account {
-            options.extend(decks.iter().map(|saved| {
+        let own = match &self.account {
+            Some(Account::User { decks, .. }) => decks.as_slice(),
+            Some(Account::Bot) => lent,
+            _ => &[],
+        };
+        {
+            options.extend(own.iter().map(|saved| {
                 let invalid = if saved.validity.valid { "" } else { " ⚠ invalid" };
                 (
                     DeckChoice::Custom(saved.id),
@@ -100,16 +107,20 @@ impl Seat {
         options
     }
 
-    fn deck_list(&self, presets: &[DeckList]) -> Option<DeckList> {
+    fn deck_list(&self, presets: &[DeckList], lent: &[SavedDeck]) -> Option<DeckList> {
         match self.deck? {
             DeckChoice::Preset(index) => presets.get(index).cloned(),
-            DeckChoice::Custom(id) => match &self.account {
-                Some(Account::User { decks, .. }) => decks
+            DeckChoice::Custom(id) => {
+                let decks = match &self.account {
+                    Some(Account::User { decks, .. }) => decks.as_slice(),
+                    Some(Account::Bot) => lent,
+                    _ => return None,
+                };
+                decks
                     .iter()
                     .find(|saved| saved.id == id)
-                    .map(|saved| saved.deck.clone()),
-                _ => None,
-            },
+                    .map(|saved| saved.deck.clone())
+            }
         }
     }
 
@@ -237,6 +248,15 @@ fn with_commander(mut deck: DeckList, pick: Option<HeroId>, heroes: &[HeroDefini
 }
 
 /// Builds the match from both seats, or says what is missing.
+/// The saved decks the bot in seat `index` may borrow: those of the player
+/// in the other seat.
+fn lent_decks(seats: &[Seat; 2], index: usize) -> Vec<SavedDeck> {
+    match (&seats[index].account, &seats[1 - index].account) {
+        (Some(Account::Bot), Some(Account::User { decks, .. })) => decks.clone(),
+        _ => Vec::new(),
+    }
+}
+
 fn match_setup(seats: &[Seat; 2], presets: &[DeckList]) -> Result<MatchSetup, String> {
     let mut names = Vec::new();
     let mut decks = Vec::new();
@@ -245,7 +265,7 @@ fn match_setup(seats: &[Seat; 2], presets: &[DeckList]) -> Result<MatchSetup, St
             .name(index)
             .ok_or_else(|| format!("Seat {} is empty.", index + 1))?;
         let deck = seat
-            .deck_list(presets)
+            .deck_list(presets, &lent_decks(seats, index))
             .ok_or_else(|| format!("{name} hasn't picked a deck."))?;
         names.push(name);
         decks.push(deck);
@@ -363,7 +383,7 @@ pub fn Lobby(
                     for index in 0..2usize {
                         {
                             let deck = current[index]
-                                .deck_list(&presets)
+                                .deck_list(&presets, &lent_decks(&current, index))
                                 .filter(|deck| !deck.hero_ids.is_empty());
                             match deck {
                                 Some(deck) => {
@@ -610,6 +630,13 @@ fn SeatPanel(
             forget_token(&storage_key);
             let token = seats.peek()[index].token();
             seats.write()[index] = Seat::default();
+            // The bot can't keep playing a deck it borrowed from this seat.
+            let mut all = seats.write();
+            let other = &mut all[1 - index];
+            if other.account == Some(Account::Bot) && matches!(other.deck, Some(DeckChoice::Custom(_))) {
+                other.deck = Some(DeckChoice::Preset(1 - index));
+            }
+            drop(all);
             if let Some(token) = token {
                 let client = client.clone();
                 spawn(async move {
@@ -625,7 +652,7 @@ fn SeatPanel(
             p { class: "seat-label", "{label}" }
             match seat.account.clone() {
                 Some(account) => {
-                    let options = seat.deck_options(&presets);
+                    let options = seat.deck_options(&presets, &lent_decks(&seats.read(), index));
                     let selected = seat.deck.map(DeckChoice::key).unwrap_or_default();
                     let name = seat.name(index).unwrap_or_default();
                     rsx! {
@@ -805,7 +832,7 @@ fn OnlineLobby(
     let mut busy = use_signal(|| false);
     let seat = seats.read()[0].clone();
     let token = seat.token();
-    let deck = seat.deck_list(&presets);
+    let deck = seat.deck_list(&presets, &[]);
     // The deck names a default commander, but as in the hot-seat lobby, the
     // player settles on one here, right before opening or joining a match.
     let mut commander_pick = use_signal(|| None::<HeroId>);

@@ -1742,7 +1742,22 @@ async fn sleep(duration: Duration) {
 
 /// Deals a game for the chosen decks, or says why the decks don't work.
 fn new_game(setup: &MatchSetup) -> Result<Game, String> {
-    if let Some(problem) = setup.decks.iter().find_map(retired_card_problem) {
+    let mut decks = setup.decks.clone();
+    // The bot plays whatever deck it is given, even one holding cards that
+    // are no longer in the game: those are left out rather than refused.
+    if let Some(bot) = setup.bot
+        && let Ok(catalog) = catalog_from_yaml(&read_data(CardSet::CURRENT.cards_file()))
+    {
+        decks[bot].card_ids.retain(|id| {
+            catalog.mixed_cards.iter().any(|card| card.catalog_id == *id)
+        });
+    }
+    if let Some((_, problem)) = decks
+        .iter()
+        .enumerate()
+        .filter(|(seat, _)| setup.bot != Some(*seat))
+        .find_map(|(seat, deck)| retired_card_problem(deck).map(|problem| (seat, problem)))
+    {
         return Err(problem);
     }
     let config = GameConfig::with_rules(
@@ -1750,7 +1765,7 @@ fn new_game(setup: &MatchSetup) -> Result<Game, String> {
         setup.seed,
     );
     let set = CardSet::CURRENT;
-    let mut game = Game::from_decks(&read_data(set.cards_file()), setup.decks.clone(), config)
+    let mut game = Game::from_decks(&read_data(set.cards_file()), decks, config)
         .map_err(|error| format!("Those decks can't be played: {error}"))?;
     game.load_hero_abilities_str(&read_data(set.abilities_file()))
         .map_err(|error| format!("Hero abilities failed to load: {error}"))?;

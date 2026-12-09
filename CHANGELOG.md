@@ -9,6 +9,8 @@ versions the numbers of play. Every match records all three.
 
 - **Play against a bot**: seat 2 in the hot-seat lobby can be taken by the
   computer. It looks one move ahead (`src/bot.rs`). Bot games aren't recorded.
+  The bot can also play the saved decks (★) of the player in the other seat,
+  even invalid ones: cards that are no longer in the game are left out.
 
 ## Game 0.4.0 · card set v28 · rules 2
 
