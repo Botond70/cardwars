@@ -14,6 +14,14 @@ dx serve --platform desktop
 
 You can also compile and launch it with `cargo run`.
 
+To install it for your user (release build, binary in `~/.cargo/bin`, plus an app-menu launcher):
+
+```sh
+scripts/install-desktop.sh
+```
+
+This also enables a systemd user unit that reinstalls the game whenever `target/release/gemknight` changes, so later `cargo build --release` runs update the installed copy. `scripts/install-desktop.sh --uninstall` removes it all. The installed game still reads `data/` from this repository.
+
 ### Web
 
 The same app also builds for the browser (needs `rustup target add wasm32-unknown-unknown` and `cargo install dioxus-cli@0.7.10 --locked`):
