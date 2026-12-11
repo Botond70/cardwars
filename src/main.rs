@@ -21,6 +21,7 @@ use gemknight_api::{MatchId, MatchInfo, MatchReport, MatchStatus, MatchUpdate, S
 use rand::Rng;
 
 mod deckbuilder;
+mod dropdown;
 mod lobby;
 mod online;
 
@@ -2094,16 +2095,18 @@ fn DemoPlayer(update: MatchUpdate<Move>, on_back: EventHandler<()>) -> Element {
                     },
                     "STEP ⏭"
                 }
-                select {
+                dropdown::Dropdown {
                     class: "demo-speed",
-                    onchange: move |event| {
-                        if let Ok(ms) = event.value().parse() {
+                    value: speed_ms().to_string(),
+                    options: DEMO_SPEEDS
+                        .iter()
+                        .map(|(ms, label)| (ms.to_string(), label.to_string()))
+                        .collect::<Vec<_>>(),
+                    on_change: move |value: String| {
+                        if let Ok(ms) = value.parse() {
                             speed_ms.set(ms);
                         }
                     },
-                    for (ms, label) in DEMO_SPEEDS {
-                        option { value: "{ms}", selected: ms == speed_ms(), "{label}" }
-                    }
                 }
                 input {
                     class: "demo-scrub",

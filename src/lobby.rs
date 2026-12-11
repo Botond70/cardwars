@@ -12,6 +12,7 @@ use gemknight_api::{
     UserProfile, validate_password, validate_username,
 };
 
+use crate::dropdown::Dropdown;
 use crate::online::Client;
 
 /// Who sits in a seat.
@@ -390,22 +391,19 @@ pub fn Lobby(
                                     let picked = commander_of(&deck, commander_picks()[index], &heroes);
                                     let candidates = commander_candidates(&deck, &heroes);
                                     rsx! {
-                                        label { class: "seat-field lobby-commander-field", key: "{index}",
+                                        div { class: "seat-field lobby-commander-field", key: "{index}",
                                             span { "SEAT {index + 1} COMMANDER" }
-                                            select {
-                                                onchange: move |event| {
-                                                    if let Ok(id) = event.value().parse::<HeroId>() {
+                                            Dropdown {
+                                                value: picked.to_string(),
+                                                options: candidates
+                                                    .iter()
+                                                    .map(|&hero_id| (hero_id.to_string(), hero_name(&heroes, hero_id)))
+                                                    .collect::<Vec<_>>(),
+                                                on_change: move |value: String| {
+                                                    if let Ok(id) = value.parse::<HeroId>() {
                                                         commander_picks.write()[index] = Some(id);
                                                     }
                                                 },
-                                                for hero_id in candidates {
-                                                    option {
-                                                        key: "{hero_id}",
-                                                        value: "{hero_id}",
-                                                        selected: hero_id == picked,
-                                                        "{hero_name(&heroes, hero_id)}"
-                                                    }
-                                                }
                                             }
                                         }
                                     }
@@ -671,18 +669,19 @@ fn SeatPanel(
                                 p { class: "seat-record", "COMPUTER OPPONENT" }
                             },
                         }
-                        label { class: "seat-field",
+                        div { class: "seat-field",
                             span { "DECK" }
-                            select {
-                                value: "{selected}",
-                                onchange: move |event| {
-                                    if let Some(choice) = DeckChoice::parse(&event.value()) {
+                            Dropdown {
+                                value: selected.clone(),
+                                options: options
+                                    .iter()
+                                    .map(|(choice, label)| (choice.key(), label.clone()))
+                                    .collect::<Vec<_>>(),
+                                on_change: move |value: String| {
+                                    if let Some(choice) = DeckChoice::parse(&value) {
                                         seats.write()[index].deck = Some(choice);
                                     }
                                 },
-                                for (choice, label) in options {
-                                    option { value: "{choice.key()}", selected: choice.key() == selected, "{label}" }
-                                }
                             }
                         }
                         if let Some(token) = seat.token() {
@@ -949,22 +948,19 @@ fn OnlineLobby(
                                 let picked = commander_of(&deck, commander_pick(), &heroes);
                                 let candidates = commander_candidates(&deck, &heroes);
                                 rsx! {
-                                    label { class: "seat-field lobby-commander-field",
+                                    div { class: "seat-field lobby-commander-field",
                                         span { "YOUR COMMANDER" }
-                                        select {
-                                            onchange: move |event| {
-                                                if let Ok(id) = event.value().parse::<HeroId>() {
+                                        Dropdown {
+                                            value: picked.to_string(),
+                                            options: candidates
+                                                .iter()
+                                                .map(|&hero_id| (hero_id.to_string(), hero_name(&heroes, hero_id)))
+                                                .collect::<Vec<_>>(),
+                                            on_change: move |value: String| {
+                                                if let Ok(id) = value.parse::<HeroId>() {
                                                     commander_pick.set(Some(id));
                                                 }
                                             },
-                                            for hero_id in candidates {
-                                                option {
-                                                    key: "{hero_id}",
-                                                    value: "{hero_id}",
-                                                    selected: hero_id == picked,
-                                                    "{hero_name(&heroes, hero_id)}"
-                                                }
-                                            }
                                         }
                                     }
                                 }
