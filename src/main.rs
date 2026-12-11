@@ -56,6 +56,15 @@ fn main() {
 
 #[cfg(feature = "desktop")]
 fn main() {
+    // On native Wayland, WebKitGTK sometimes stops repainting the page when
+    // it shrinks (backing out of the deck editor left a blank window).
+    // Running through XWayland avoids it. Set GDK_BACKEND to override.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("GDK_BACKEND").is_none() {
+        // SAFETY: nothing else is running yet; GTK reads this at startup.
+        unsafe { std::env::set_var("GDK_BACKEND", "x11") };
+    }
+
     dioxus::LaunchBuilder::desktop()
         // The native file-drop handler swallows HTML drag events; we don't need it.
         .with_cfg(
