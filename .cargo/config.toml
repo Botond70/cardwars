@@ -1,0 +1,9 @@
+[env]
+# Account server the desktop build talks to. `GEMKNIGHT_SERVER` set when the
+# game runs still wins over this. The web build ignores it and uses the page's
+# own origin. A trailing `/api` is fine; the client strips it.
+#
+# Hosted server:
+GEMKNIGHT_DESKTOP_SERVER = "https://cardwars.turulmadar.space"
+# Local `cargo run -p gemknight-server`:
+# GEMKNIGHT_DESKTOP_SERVER = "http://127.0.0.1:3000"

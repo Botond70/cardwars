@@ -33,7 +33,7 @@ Players log in from the lobby, so start the account server first (from the repos
 cargo run -p gemknight-server
 ```
 
-It listens on `127.0.0.1:3000` and keeps users, sessions, custom decks and match results in `gemknight.db`. Set `GEMKNIGHT_ADDR`, `GEMKNIGHT_DB` or `GEMKNIGHT_CARDS` to change the address, database file or card catalog, and `GEMKNIGHT_REGISTRATION=closed` to stop new sign-ups (existing accounts still log in). The game finds the server through `GEMKNIGHT_SERVER` (default `http://127.0.0.1:3000`).
+It listens on `127.0.0.1:3000` and keeps users, sessions, custom decks and match results in `gemknight.db`. Set `GEMKNIGHT_ADDR`, `GEMKNIGHT_DB` or `GEMKNIGHT_CARDS` to change the address, database file or card catalog, and `GEMKNIGHT_REGISTRATION=closed` to stop new sign-ups (existing accounts still log in). The desktop game finds the server through `GEMKNIGHT_DESKTOP_SERVER` in `.cargo/config.toml` (set at build time; currently the hosted `https://cardwars.turulmadar.space`, switch it to `http://127.0.0.1:3000` for a local server). Setting `GEMKNIGHT_SERVER` when launching the game overrides it.
 
 In the lobby each seat logs in, registers or plays as a guest, then picks a deck: the presets from `data/decks.yaml`, or the player's own decks saved on the server (`POST /api/decks`; there is no deck editor yet). When a game between two logged-in players ends, the result is recorded for both and their win/loss records update. Guest games aren't recorded.
 

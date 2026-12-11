@@ -1,7 +1,8 @@
 //! HTTP client for the Gemknight account server (`server/`).
 //!
 //! Desktop: the server address comes from `GEMKNIGHT_SERVER` at run time,
-//! by default `http://127.0.0.1:3000`.
+//! otherwise `GEMKNIGHT_DESKTOP_SERVER` at build time (set in
+//! `.cargo/config.toml`), otherwise `http://127.0.0.1:3000`.
 //! Web: `GEMKNIGHT_SERVER` at build time, otherwise the page's own origin
 //! (the web build expects `/api` on the host that serves it).
 
@@ -25,15 +26,23 @@ pub struct Client {
 impl Client {
     pub fn from_env() -> Self {
         #[cfg(feature = "desktop")]
-        let base = std::env::var("GEMKNIGHT_SERVER").unwrap_or_else(|_| DEFAULT_SERVER.into());
+        let base = std::env::var("GEMKNIGHT_SERVER")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| option_env!("GEMKNIGHT_DESKTOP_SERVER").map(String::from))
+            .unwrap_or_else(|| DEFAULT_SERVER.into());
         #[cfg(feature = "web")]
         let base = option_env!("GEMKNIGHT_SERVER")
             .map(String::from)
             .or_else(|| web_sys::window()?.location().origin().ok())
             .unwrap_or_else(|| DEFAULT_SERVER.into());
+        // Routes already start with `/api`, so accept the address with or
+        // without it (`https://host/api` and `https://host` both work).
+        let base = base.trim().trim_end_matches('/');
+        let base = base.strip_suffix("/api").unwrap_or(base);
         Self {
             http: reqwest::Client::new(),
-            base: base.trim_end_matches('/').to_string(),
+            base: base.to_string(),
         }
     }
 
